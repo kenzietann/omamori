@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kenzietann/omamori/internal/assets"
 	"github.com/kenzietann/omamori/internal/detect"
@@ -85,9 +86,12 @@ func (b backend) homeFileRules(options tui.Options) (*filerules.Set, error) {
 }
 
 // homeLists reads the asset list and the indicator list of the form, when they are given.
-func (b backend) homeLists(options tui.Options) (*assets.List, *indicators.List, error) {
+func (b backend) homeLists(ctx context.Context, options tui.Options) (*assets.List, *indicators.List, error) {
 	var machines *assets.List
 	var known *indicators.List
+	if options.IndicatorExpiry != "" && options.Indicators == "" {
+		return nil, nil, errors.New("choose an indicator feed to apply a local expiry")
+	}
 	if options.Assets != "" {
 		path, err := b.expandPath(options.Assets)
 		if err != nil {
@@ -102,7 +106,12 @@ func (b backend) homeLists(options tui.Options) (*assets.List, *indicators.List,
 		if err != nil {
 			return nil, nil, err
 		}
-		if known, err = indicators.Load(path); err != nil {
+		now, _, _ := b.readTime()
+		cutoff, err := indicatorCutoff(options.IndicatorExpiry)
+		if err != nil {
+			return nil, nil, err
+		}
+		if known, err = indicators.LoadAt(ctx, path, now, cutoff); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -110,21 +119,12 @@ func (b backend) homeLists(options tui.Options) (*assets.List, *indicators.List,
 	return machines, known, nil
 }
 
-// homeSnapshots gives the absolute paths of the saved ps and ss output of the form.
-func (b backend) homeSnapshots(options tui.Options) (string, string, error) {
-	var paths [2]string
-	for index, text := range []string{options.Processes, options.Sockets} {
-		if text == "" {
-			continue
-		}
-		path, err := b.expandPath(text)
-		if err != nil {
-			return "", "", err
-		}
-		paths[index] = path
+// optionalPath resolves a form path only when the operator supplied it.
+func (b backend) optionalPath(text string) (string, error) {
+	if text == "" {
+		return "", nil
 	}
-
-	return paths[0], paths[1], nil
+	return b.expandPath(text)
 }
 
 func (b backend) homeRecording(options tui.Options) (*replay.Recording, error) {
@@ -193,4 +193,31 @@ func parseSeed(text string, fallback int64) (int64, error) {
 	}
 
 	return seed, nil
+}
+
+func (b backend) applyHomeKnownGood(outcome *detect.Outcome, options tui.Options, sources []string, ai bool) error {
+	if options.KnownGood == "" {
+		return nil
+	}
+	path, err := b.expandPath(options.KnownGood)
+	if err != nil {
+		return err
+	}
+	list, err := loadKnownGood(path, sources, options.Store, ai)
+	if err != nil {
+		return err
+	}
+	outcome.ApplyKnownGood(list, path)
+	return nil
+}
+
+func indicatorCutoff(text string) (time.Time, error) {
+	if text == "" {
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return time.Time{}, errors.New("enter the local indicator expiry as RFC3339 with a timezone")
+	}
+	return at.UTC(), nil
 }

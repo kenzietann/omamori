@@ -111,3 +111,9 @@ the real condition, which are among the 20.
 - A rule that matches the examples can miss the next variant of the same attack. Read the detection.
 - Only single-event detection rules. Counting and sequences (correlations) are written by hand.
 - Not in the dashboard yet.
+
+## Draft from native host events
+
+Open **Rules & validation → Rule draft** and choose **Native host events**. Copy event IDs from **Host SIEM → Recent host events** or **Hunts** and enter the goal and examples. A source reference such as `journal:…` or `unified:…` also works when it uniquely identifies a record among the newest 512 events. The exact stored event ID can reach an older example in the same host's retained evidence.
+
+The comparison sample includes up to 512 recent sanitized host events plus selected older examples. The local tests, benign corpus, bounded provider preview, confirmation and optional recording follow the folder workflow. The saved report states the scope of the sample. An accepted draft produces a reviewed `rule.yml`; enabling it in native collection is a separate operation.

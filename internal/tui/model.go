@@ -16,12 +16,17 @@ type screen int
 const (
 	homeScreen screen = iota
 	runScreen
+	reportScreen
 )
 
 type homeStep int
 
 const (
 	stepMenu homeStep = iota
+	stepMonitor
+	stepAIKey
+	stepEvidenceFolder
+	stepDefenderConnection
 	stepProvider
 	stepModel
 	stepKey
@@ -29,50 +34,9 @@ const (
 	stepConsent
 	stepSettings
 	stepForm
+	stepPreparing
+	stepWatch
 )
-
-type menuItem struct {
-	label string
-	note  string
-	task  string
-	ai    bool
-	kind  menuKind
-}
-
-type menuKind int
-
-const (
-	menuTask menuKind = iota
-	menuOpenSettings
-	menuLeave
-)
-
-var menuItems = []menuItem{
-	{label: "Exposure check", note: "secrets and personal data in a project, with AI", task: "", ai: true},
-	{label: "Log triage", note: "sshd auth.log, with AI", task: TaskTriage, ai: true},
-	{label: "Detect", note: "run the rules over the logs in the folder, no AI", task: TaskDetect},
-	{label: "Analyze", note: "detect, then the AI reviews the alerts and every claim is checked", task: TaskAnalyze, ai: true},
-	{label: "Forensics", note: "read a Linux system in the folder: hashes, rules, timeline, no AI", task: TaskForensics},
-	{label: "Forensics + AI review", note: "the same, then the AI reviews the alerts", task: TaskForensicsAnalyze, ai: true},
-	{label: "Rule draft", note: "point at log lines; the AI writes a rule and code decides if it is accepted", task: TaskRuleDraft, ai: true},
-	{label: "Dashboard", note: "start the local web dashboard on 127.0.0.1 for alerts, evidence and cases", task: TaskDashboard},
-	{label: "Stored runs", note: "list what is in the local database", task: TaskStored},
-	{label: "Verify hashes", note: "check a forensic manifest against the folder, no AI", task: TaskVerify},
-	{label: "Attack lab", note: "check Omamori on a real attack against its own Docker server, no AI", task: TaskLab},
-	{label: "Make demo data", note: "write synthetic logs, a synthetic system or a campaign to try the above", task: TaskDemo},
-	{label: "Settings", kind: menuOpenSettings},
-	{label: "Quit", kind: menuLeave},
-}
-
-func menuIndex(kind menuKind) int {
-	for index, item := range menuItems {
-		if item.kind == kind {
-			return index
-		}
-	}
-
-	return 0
-}
 
 const (
 	stepBuffer     = 256
@@ -86,9 +50,12 @@ const (
 )
 
 type Result struct {
-	Report   string
-	Complete bool
-	SavedTo  string
+	ReceiptID   string
+	CaseID      string
+	CaseVersion int
+	Report      string
+	Complete    bool
+	SavedTo     string
 }
 
 type Runner func(ctx context.Context, step func(text string)) (Result, error)
@@ -130,6 +97,8 @@ type ReasoningChoice struct {
 
 const (
 	TaskTriage           = "triage"
+	TaskHostSIEM         = "host-siem"
+	TaskHostReview       = "host-review"
 	TaskDetect           = "detect"
 	TaskAnalyze          = "analyze"
 	TaskForensics        = "forensics"
@@ -140,11 +109,21 @@ const (
 	TaskRuleDraft        = "rule-draft"
 	TaskVerify           = "verify"
 	TaskLab              = "lab"
+	TaskKEV              = "kev"
+	TaskToolReview       = "tool-review"
+	TaskResponse         = "response"
+	TaskHunt             = "hunt"
+	TaskContainment      = "containment"
+	TaskSavedHunts       = "saved-hunts"
+	TaskHashPivot        = "hash-pivot"
+	TaskCoverage         = "rule-coverage"
 )
 
 type Plan struct {
-	ConsentText string
-	Title       string
+	// For a device action, ordinary Enter must not authorize the operation.
+	ConfirmAction string
+	ConsentText   string
+	Title         string
 	// Label is shown next to the title when the run is a replay, for example "REPLAY".
 	Label   string
 	Summary string
@@ -157,6 +136,12 @@ type Plan struct {
 	// Local says that the run stays on this computer: nothing is sent to anyone. The page that asks for the
 	// confirmation says so, and the running line shows no budget of requests and tokens.
 	Local bool
+	// Download is a public file transfer with byte progress and its own consent text.
+	Download bool
+}
+
+func (p *Plan) hasDetails() bool {
+	return p != nil && p.Summary != "" && p.Preview != "" && p.Preview != p.Summary
 }
 
 // Backend does the real work for the screen. It is defined here, where it is used,
@@ -207,59 +192,83 @@ type doneMsg struct {
 }
 
 type Model struct {
-	screen          screen
-	step            homeStep
-	target          string
-	backend         Backend
-	defaults        Defaults
-	cursor          int
-	notice          string
-	choices         []Choice
-	providerCursor  int
-	modelInput      []rune
-	models          []string
-	modelCursor     int
-	modelsLoading   bool
-	modelTyping     bool
-	modelsNotice    string
-	fetchID         int
-	reasonChoices   []ReasoningChoice
-	reasonCursor    int
-	reasoning       string
-	settingsMode    bool
-	settingsCursor  int
-	keyNotice       string
-	consentFull     bool
-	localRun        bool
-	consentScroll   int
-	task            string
-	title           string
-	label           string
-	outbox          []string
-	transcript      []string
-	version         string
-	quitting        bool
-	frame           int
-	leaveFullScreen bool
-	enterFullScreen bool
-	pending         Defaults
-	hasPending      bool
-	keyInput        []rune
+	monitor                            monitorViewState
+	aiKey                              *aiKeyDraft
+	aiWatchNotice                      string
+	aiWebhookHost                      string
+	defenderDraft                      *defenderDraft
+	watch                              *watchJob
+	watchSource, watchText, watchState string
+	job                                *preparation
+	screen                             screen
+	step                               homeStep
+	target                             string
+	backend                            Backend
+	defaults                           Defaults
+	cursor                             int
+	group                              string
+	overview                           string
+	overviewCancel                     context.CancelFunc
+	overviewSeq                        int
+	overviewPending                    bool
+	groupOrigin                        int
+	folderInput                        []rune
+	folderNext                         menuItem
+	folderContinue                     bool
+	menuFiltering                      bool
+	menuQuery                          string
+	menuOrigin                         int
+	notice                             string
+	choices                            []Choice
+	providerCursor                     int
+	modelInput                         []rune
+	models                             []string
+	modelCursor                        int
+	modelsLoading                      bool
+	modelTyping                        bool
+	modelsNotice                       string
+	fetchID                            int
+	cancelFetch                        context.CancelFunc
+	reasonChoices                      []ReasoningChoice
+	reasonCursor                       int
+	reasoning                          string
+	settingsMode                       bool
+	settingsCursor                     int
+	keyNotice                          string
+	consentFull                        bool
+	localRun                           bool
+	consentScroll                      int
+	task                               string
+	title                              string
+	label                              string
+	outbox                             []string
+	transcript                         []string
+	version                            string
+	quitting                           bool
+	frame                              int
+	leaveFullScreen                    bool
+	enterFullScreen                    bool
+	pending                            Defaults
+	hasPending                         bool
+	keyInput                           []rune
 	// formValues holds what was typed or chosen on the forms, by the key of the field. It is shared by the
 	// forms of all tasks, so a path typed once is there for the next task. It is copied before each change.
-	formValues  map[string]string
-	formCursor  int
-	setupError  string
-	plan        *Plan
-	steps       []string
-	progress    progress
-	running     bool
-	cancelling  bool
-	cancel      context.CancelFunc
-	runID       int
-	stepChannel chan tea.Msg
-	width       int
-	height      int
+	lastResult   *doneMsg
+	reportLines  []string
+	reportOffset int
+	formValues   map[string]string
+	formCursor   int
+	setupError   string
+	plan         *Plan
+	steps        []string
+	progress     progress
+	running      bool
+	cancelling   bool
+	cancel       context.CancelFunc
+	runID        int
+	stepChannel  chan tea.Msg
+	width        int
+	height       int
 }
 
 func New(target string, backend Backend, defaults Defaults) Model {
@@ -302,7 +311,20 @@ func (model Model) WithReplay() Model {
 }
 
 func (model Model) Init() tea.Cmd {
-	return nil
+	if model.job != nil {
+		return model.preparationCommands()
+	}
+	if !model.atWorkspace() {
+		return nil
+	}
+	var commands []tea.Cmd
+	if _, ok := model.backend.(overviewBackend); ok {
+		commands = append(commands, func() tea.Msg { return requestOverviewMsg{} })
+	}
+	if _, ok := model.backend.(monitorBackend); ok {
+		commands = append(commands, func() tea.Msg { return monitorRequest{} })
+	}
+	return tea.Batch(commands...)
 }
 
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
@@ -311,6 +333,26 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	next, isModel := updated.(Model)
 	if !isModel {
 		return updated, command
+	}
+
+	if next.job != nil && next.job != model.job {
+		command = tea.Batch(command, next.preparationCommands())
+	}
+
+	returnedHome := next.atWorkspace() && !model.atWorkspace()
+	nativeFinished := model.running && !next.running && (hostTask(model.task) || model.task == TaskHostRules)
+	if model.monitorVisible() && !next.monitorVisible() {
+		next.stopMonitorRead()
+	}
+	if next.monitorVisible() && next.monitor.seq == model.monitor.seq && (!model.monitorVisible() || returnedHome || model.step != next.step) {
+		if read := next.readMonitor(); read != nil {
+			command = tea.Batch(command, read)
+		}
+	}
+	if returnedHome || nativeFinished {
+		if read := next.refreshOverview(); read != nil {
+			command = tea.Batch(command, read)
+		}
 	}
 
 	var ordered []tea.Cmd
@@ -339,13 +381,58 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 
 func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	switch message := message.(type) {
+	case monitorRequest:
+		cmd := model.readMonitor()
+		return model, cmd
+	case monitorTick:
+		if message.generation != model.monitor.generation || !model.monitorVisible() {
+			return model, nil
+		}
+		cmd := model.readMonitor()
+		return model, cmd
+	case monitorData:
+		return model.receiveMonitor(message)
+	case monitorAck:
+		return model.receiveMonitorAck(message)
+	case aiKeyResult:
+		return model.savedAIKey(message), nil
+	case requestOverviewMsg:
+		if !model.atWorkspace() {
+			return model, nil
+		}
+		read := model.refreshOverview()
+		return model, read
+	case overviewMsg:
+		return model.receiveOverview(message)
 	case tea.WindowSizeMsg:
 		model.width, model.height = message.Width, message.Height
+		if model.screen == reportScreen {
+			model.reflowReport()
+		}
 		model.consentScroll = min(model.consentScroll, model.maxConsentScroll())
 
 		return model, nil
 	case tea.KeyMsg:
 		return model.handleKey(message)
+	case watchProgress:
+		if message.job != model.watch {
+			return model, nil
+		}
+		if model.watchState != "Stopping" {
+			model.watchState = "Active"
+		}
+		model.watchText = message.text
+		return model, watchUpdates(message.job)
+	case watchEnded:
+		return model.endWatcher(message), nil
+	case preparedMsg:
+		return model.finishPreparation(message), nil
+	case prepareTick:
+		if model.job != message.job || model.job == nil {
+			return model, nil
+		}
+		model.frame++
+		return model, preparationTick(model.job)
 	case modelsMsg:
 		return model.receiveModels(message), nil
 	case spinnerMsg:
@@ -358,6 +445,9 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case stepMsg:
 		if message.run != model.runID {
 			return model, nil
+		}
+		if model.progress.readTransfer(message.text) {
+			return model, waitForMessage(model.stepChannel)
 		}
 		model.steps = append(slices.Clone(model.steps), message.text)
 		if !model.progress.read(message.text) {
@@ -372,6 +462,18 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.running = false
 		model.cancelling = false
 		model.cancel()
+		model.lastResult = &message
+		if model.task == TaskContainment && message.result.ReceiptID != "" {
+			model.setField("caseID", message.result.CaseID)
+			model.setField("defenderReceipt", message.result.ReceiptID)
+			model.setField("defenderReason", "")
+			model.setField("defenderResolution", "")
+			model.setField("defenderProviderID", "")
+			model.setField("defenderAction", "history")
+		}
+		if model.task == TaskResponse && message.err == nil && message.result.Complete && message.result.CaseID != "" {
+			model.rememberCase(message.result)
+		}
 		model = model.say(model.resultsText(message))
 
 		return model, nil
@@ -400,6 +502,15 @@ func (model Model) sayRunStart(plan *Plan) Model {
 	info := "  Target folder: " + safeText(model.target)
 	if model.version != "" {
 		info = "  Omamori " + safeText(model.version) + " · Target folder: " + safeText(model.target)
+	}
+	if model.target == "" || hostTask(model.task) {
+		info = "  Omamori"
+		if model.version != "" {
+			info += " " + safeText(model.version)
+		}
+		if hostTask(model.task) {
+			info += " · Native host telemetry"
+		}
 	}
 	model.title, model.label = plan.Title, plan.Label
 	heading := model.titleText()
@@ -442,14 +553,26 @@ func (model Model) runningTitle() string {
 	return short + ", " + string(runes)
 }
 
-func (model Model) resultsText(done doneMsg) string {
+func resultBody(done doneMsg) string {
 	report := done.result.Report
 	if done.err != nil {
-		report = "The run stopped: " + done.err.Error()
+		problem := "The run stopped: " + done.err.Error()
+		if report == "" {
+			report = problem
+		} else {
+			report += "\n\n" + problem
+		}
 	}
+	return safeText(report)
+}
+
+func (model Model) resultsText(done doneMsg) string {
 	state, style := "complete", styleGood
 	if done.err != nil || !done.result.Complete {
 		state, style = "incomplete", styleWarn
+	}
+	if errors.Is(done.err, context.Canceled) {
+		state = "cancelled"
 	}
 	title := "Results: " + model.shortTitle() + ", " + state
 	if model.label != "" {
@@ -461,7 +584,7 @@ func (model Model) resultsText(done doneMsg) string {
 		lines = append(lines, styleDim.Render("  Saved to: "+safeText(done.result.SavedTo)))
 	}
 	lines = append(lines, "")
-	for _, line := range strings.Split(safeText(report), "\n") {
+	for _, line := range strings.Split(resultBody(done), "\n") {
 		lines = append(lines, styleReportLine(line).Render(line))
 	}
 
@@ -469,14 +592,23 @@ func (model Model) resultsText(done doneMsg) string {
 }
 
 func (model Model) handleKey(message tea.KeyMsg) (tea.Model, tea.Cmd) {
-	key := message.String()
-
-	if key == "ctrl+c" {
-		model.stopRun()
+	if message.Type == tea.KeyCtrlC {
+		model.stopWork()
 		model.quitting = true
 
 		return model, tea.Quit
 	}
+
+	if model.screen == homeScreen && model.step == stepAIKey {
+		return model.aiKeyInput(message)
+	}
+	if model.screen == homeScreen && model.step == stepEvidenceFolder {
+		return model.folderKey(message)
+	}
+	if model.screen == homeScreen && model.step == stepDefenderConnection {
+		return model.handleDefenderConnection(message), nil
+	}
+	key := message.String()
 
 	if model.screen == homeScreen && (model.step == stepKey || model.step == stepModel && model.modelTyping) {
 		return model.handleEntryKey(message)
@@ -485,8 +617,12 @@ func (model Model) handleKey(message tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return model.handleFormKey(message)
 	}
 
+	if model.screen == homeScreen && model.step == stepMenu && model.menuFiltering {
+		return model.handleMenuFilter(message)
+	}
+
 	if key == "q" {
-		model.stopRun()
+		model.stopWork()
 		model.quitting = true
 
 		return model, tea.Quit
@@ -495,8 +631,14 @@ func (model Model) handleKey(message tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch model.screen {
 	case homeScreen:
 		return model.handleHomeKey(key)
+	case reportScreen:
+		return model.handleReportKey(key), nil
 	case runScreen:
 		switch {
+		case !model.running && key == "r" && model.lastResult != nil:
+			model.screen, model.enterFullScreen = reportScreen, true
+			model.reportOffset = 0
+			model.reflowReport()
 		case model.running && key == "esc" && !model.cancelling:
 			model.cancelling = true
 			model.cancel()
@@ -504,6 +646,10 @@ func (model Model) handleKey(message tea.KeyMsg) (tea.Model, tea.Cmd) {
 			model.screen = homeScreen
 			model.step = stepMenu
 			model.notice = ""
+			if model.task == TaskHostAIConfig || model.monitor.caseLink {
+				model.step = stepMonitor
+				model.monitor.caseLink = false
+			}
 			model.enterFullScreen = true
 		}
 	}
@@ -513,6 +659,19 @@ func (model Model) handleKey(message tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (model Model) handleHomeKey(key string) (tea.Model, tea.Cmd) {
 	switch model.step {
+	case stepMonitor:
+		return model.monitorKey(key)
+	case stepWatch:
+		return model.watchKeys(key)
+	case stepPreparing:
+		if key == "esc" {
+			model.job.cancel()
+			model.job = nil
+			model.step = stepForm
+			model.hasPending = false
+			model.setupError = "Preparation cancelled."
+		}
+		return model, nil
 	case stepProvider:
 		return model.handleProviderKey(key)
 	case stepModel:
@@ -525,49 +684,27 @@ func (model Model) handleHomeKey(key string) (tea.Model, tea.Cmd) {
 		return model.handleSettingsKey(key)
 	}
 
-	switch key {
-	case "up":
-		model.cursor = moveUp(model.cursor, len(menuItems))
-		model.notice = ""
-	case "down":
-		model.cursor = moveDown(model.cursor, len(menuItems))
-		model.notice = ""
-	case "enter":
-		item := menuItems[model.cursor]
-		switch {
-		case item.kind == menuOpenSettings:
-			return model.openSettings(), nil
-		case item.kind == menuLeave:
-			model.quitting = true
-
-			return model, tea.Quit
-		case hasForm(item.task):
-			return model.openForm(item.task), nil
-		case item.ai:
-			return model.startTask(item.task), nil
-		default:
-			return model.startLocal(item.task), nil
-		}
-	}
-
-	return model, nil
+	return model.handleMenuKey(key)
 }
 
 func (model Model) startLocal(task string) Model {
 	model.settingsMode = false
 	model.task = task
 	model.notice = ""
-	if model.target == "" || model.backend == nil {
+	if (model.target == "" && needsFolder(model.task)) || model.backend == nil {
 		model.notice = "There is no target folder. Start Omamori with a folder: omamori ui <folder>"
 		return model
 	}
 
-	plan, err := model.backend.Prepare(Setup{Task: task, Rule: model.ruleSetup(), Options: model.formOptions()})
+	setup := Setup{Task: task, Rule: model.ruleSetup(), Options: model.formOptions()}
+	if next, queued := model.prepareEvidence(setup, Defaults{}); queued {
+		return next
+	}
+	plan, err := model.backend.Prepare(setup)
 	if err != nil {
 		model.notice = err.Error()
 		return model
 	}
-	plan.Local = plan.Local || !hasForm(task)
 	model.plan = &plan
 	model.consentFull = false
 	model.consentScroll = 0
@@ -578,7 +715,7 @@ func (model Model) startLocal(task string) Model {
 }
 
 func (model Model) beginSetup() Model {
-	if model.target == "" || model.backend == nil {
+	if (model.target == "" && needsFolder(model.task)) || model.backend == nil {
 		model.notice = "There is no target folder. Start Omamori with a folder: omamori check <folder>"
 		return model
 	}
@@ -623,6 +760,9 @@ func (model Model) startTask(task string) Model {
 
 	chosen := started.choices[index]
 	setup := Setup{Task: task, ProviderID: chosen.ID, Model: started.defaults.Model, Reasoning: started.defaults.Reasoning, Rule: started.ruleSetup(), Options: started.formOptions()}
+	if next, queued := started.prepareEvidence(setup, started.defaults); queued {
+		return next
+	}
 	plan, err := started.backend.Prepare(setup)
 	if err != nil && hasForm(task) {
 		model.step = stepForm
@@ -727,13 +867,14 @@ func (model Model) loadModels() (Model, tea.Cmd) {
 	model.setupError = ""
 
 	backend, fetch, key := model.backend, model.fetchID, string(model.keyInput)
+	ctx, cancel := context.WithTimeout(context.Background(), listWait)
+	model.cancelFetch = cancel
 	command := func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), listWait)
 		defer cancel()
 		models, err := backend.Models(ctx, chosen.ID, key)
 
 		saved := keyNotSaved
-		if err == nil && len(models) > 0 && key != "" && backend.KeysCanBeSaved() {
+		if err == nil && ctx.Err() == nil && len(models) > 0 && key != "" && backend.KeysCanBeSaved() {
 			saved = keySaved
 			if backend.SaveKey(ctx, chosen.ID, key) != nil {
 				saved = keySaveFailed
@@ -750,7 +891,7 @@ func (model Model) receiveModels(message modelsMsg) Model {
 	if message.fetch != model.fetchID || model.step != stepModel || !model.modelsLoading {
 		return model
 	}
-	model.modelsLoading = false
+	model.stopModelLookup()
 
 	if errors.Is(message.err, ErrKeyRejected) {
 		model.forgetKey()
@@ -899,7 +1040,7 @@ func (model Model) goBack() Model {
 	model.setupError = ""
 	model.keyNotice = ""
 	model.fetchID++
-	model.modelsLoading = false
+	model.stopModelLookup()
 
 	if model.step == stepReasoning {
 		model.step = stepModel
@@ -1019,7 +1160,12 @@ func (model Model) handleReasoningKey(key string) (Model, tea.Cmd) {
 func (model Model) prepare() Model {
 	chosen := model.choices[model.providerCursor]
 
-	plan, err := model.backend.Prepare(Setup{Task: model.task, ProviderID: chosen.ID, Model: string(model.modelInput), Key: string(model.keyInput), Reasoning: model.reasoning, Rule: model.ruleSetup(), Options: model.formOptions()})
+	setup := Setup{Task: model.task, ProviderID: chosen.ID, Model: string(model.modelInput), Key: string(model.keyInput), Reasoning: model.reasoning, Rule: model.ruleSetup(), Options: model.formOptions()}
+	pending := Defaults{ProviderID: chosen.ID, Model: strings.TrimSpace(string(model.modelInput)), Reasoning: model.reasoning}
+	if next, queued := model.prepareEvidence(setup, pending); queued {
+		return next
+	}
+	plan, err := model.backend.Prepare(setup)
 	if err != nil && hasForm(model.task) {
 		// What was typed on the form is the most likely cause, so the user goes back to it. The key is not kept.
 		model.forgetKey()
@@ -1034,7 +1180,7 @@ func (model Model) prepare() Model {
 	}
 	model.forgetKey()
 
-	model.pending = Defaults{ProviderID: chosen.ID, Model: strings.TrimSpace(string(model.modelInput)), Reasoning: model.reasoning}
+	model.pending = pending
 	model.hasPending = true
 	model.plan = &plan
 	model.consentFull = false
@@ -1063,7 +1209,7 @@ func (model Model) handleConsentKey(key string) (tea.Model, tea.Cmd) {
 	case "end":
 		model.consentScroll = model.maxConsentScroll()
 	case "d":
-		if model.plan != nil && model.plan.Summary != "" {
+		if model.plan.hasDetails() {
 			model.consentFull = !model.consentFull
 			model.consentScroll = 0
 		}
@@ -1074,8 +1220,18 @@ func (model Model) handleConsentKey(key string) (tea.Model, tea.Cmd) {
 		}
 		model.plan = nil
 		model.step = stepMenu
+		if model.task == TaskHostAIConfig || model.monitor.caseLink {
+			model.step = stepMonitor
+			model.monitor.caseLink = false
+		}
+	case "ctrl+y":
+		if model.plan != nil && model.plan.ConfirmAction != "" {
+			return model.confirm()
+		}
 	case "enter", "y":
-		return model.confirm()
+		if model.plan != nil && model.plan.ConfirmAction == "" {
+			return model.confirm()
+		}
 	}
 
 	return model, nil
@@ -1087,8 +1243,11 @@ func (model Model) confirm() (tea.Model, tea.Cmd) {
 		return model, nil
 	}
 
+	if model.task == TaskWatch {
+		return model.startWatcher(plan)
+	}
 	model = model.sayRunStart(plan)
-	model.progress = progress{maxRequests: plan.MaxRequests, maxTokens: plan.MaxTokens}
+	model.progress = progress{maxRequests: plan.MaxRequests, maxTokens: plan.MaxTokens, download: plan.Download}
 	model.localRun = plan.Local
 	model.plan = nil
 	model.step = stepMenu
@@ -1101,13 +1260,44 @@ func (model Model) confirm() (tea.Model, tea.Cmd) {
 	return model.startRun(plan.Run)
 }
 
-func (model *Model) stopRun() {
+func (model *Model) stopModelLookup() {
+	if model.cancelFetch != nil {
+		model.cancelFetch()
+		model.cancelFetch = nil
+	}
+	model.modelsLoading = false
+}
+
+func (model *Model) stopWork() {
+	model.stopMonitorRead()
+	model.clearAIKey()
+	if model.monitor.ackCancel != nil {
+		model.monitor.ackCancel()
+	}
+	if model.overviewCancel != nil {
+		model.overviewCancel()
+		model.overviewCancel = nil
+		model.overviewPending = false
+	}
+	model.clearDefenderDraft()
+	if conn, ok := model.backend.(defenderSettings); ok {
+		model.backend = conn.ForgetDefenderSession()
+	}
+	if model.watch != nil {
+		model.watch.cancel()
+	}
+	if model.job != nil {
+		model.job.cancel()
+		model.job = nil
+	}
+	model.stopModelLookup()
 	if model.running && model.cancel != nil {
 		model.cancel()
 	}
 }
 
 func (model Model) startRun(runner Runner) (tea.Model, tea.Cmd) {
+	model.lastResult, model.reportLines = nil, nil
 	ctx, cancel := context.WithCancel(context.Background())
 	messages := make(chan tea.Msg, stepBuffer)
 
@@ -1159,6 +1349,8 @@ type settingsItemKind int
 
 const (
 	itemChange settingsItemKind = iota
+	itemDefenderConfigure
+	itemDefenderForget
 	itemForget
 	itemBack
 )
@@ -1177,6 +1369,12 @@ func (model Model) settingsItems() []settingsItem {
 		}
 	}
 
+	if connection, ok := model.backend.(defenderSettings); ok {
+		items = append(items, settingsItem{kind: itemDefenderConfigure, label: "Configure Defender connection for this session"})
+		if source, _, _ := connection.DefenderConnection(); source == "session" {
+			items = append(items, settingsItem{kind: itemDefenderForget, label: "Forget session Defender credentials"})
+		}
+	}
 	return append(items, settingsItem{kind: itemBack, label: "Back to the home screen"})
 }
 
@@ -1211,6 +1409,12 @@ func (model Model) handleSettingsKey(key string) (tea.Model, tea.Cmd) {
 	case "enter":
 		item := items[model.settingsCursor]
 		switch item.kind {
+		case itemDefenderConfigure:
+			return model.editDefenderConnection(), nil
+		case itemDefenderForget:
+			model.backend = model.backend.(defenderSettings).ForgetDefenderSession()
+			model.settingsCursor--
+			model.notice = "Session Defender credentials forgotten."
 		case itemBack:
 			model.leaveSettings()
 		case itemChange:

@@ -38,9 +38,9 @@ func styleReportLine(line string) lipgloss.Style {
 		return styleGood
 	case strings.HasPrefix(line, "Status: incomplete"):
 		return styleWarn
-	case strings.Contains(line, "| high |"):
+	case strings.HasPrefix(line, "[critical] "), strings.HasPrefix(line, "[high] "), strings.Contains(line, "| critical |"), strings.Contains(line, "| high |"):
 		return styleBad
-	case strings.Contains(line, "| medium |"):
+	case strings.HasPrefix(line, "[medium] "), strings.HasPrefix(line, "Coverage is incomplete."), strings.Contains(line, "| medium |"):
 		return styleWarn
 	}
 

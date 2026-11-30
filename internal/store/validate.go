@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/kenzietann/omamori/internal/event"
 	"io"
 	"net/netip"
 	"regexp"
@@ -46,6 +47,9 @@ func cleanText(text string) string {
 	return cleaned
 }
 func cleanField(name, value string) string {
+	if v, ok := event.ObservableValue(name, value); ok {
+		return v
+	}
 	if name == "src_ip" || name == "dst_ip" {
 		if address, err := netip.ParseAddr(value); err == nil && address.Zone() == "" {
 			return value
@@ -143,6 +147,49 @@ func cleanJSON(raw json.RawMessage) (json.RawMessage, error) {
 	return data, nil
 }
 
+func normalizeEvent(original Event) (Event, error) {
+	if !identifier.MatchString(original.ID) || !validTime(original.Time) {
+		return Event{}, ErrInvalid
+	}
+	current := Event{ID: original.ID, Time: stamp(original.Time), Source: cleanText(original.Source), Ref: cleanText(original.Ref)}
+	if utf8.RuneCountInString(current.Source) > 100 || len(current.Ref) > 16384 {
+		return Event{}, ErrInvalid
+	}
+	var err error
+	current.Fields, err = cleanFields(original.Fields)
+	if err != nil {
+		return Event{}, err
+	}
+	return current, nil
+}
+
+func normalizeAlert(original Alert, events map[string]bool) (Alert, error) {
+	if !identifier.MatchString(original.ID) || !levels[original.Level] || original.Count < 1 || !validTime(original.Time) || !validTime(original.First) || !validTime(original.Last) || original.Last.Before(original.First) {
+		return Alert{}, ErrInvalid
+	}
+	current := Alert{ID: original.ID, Rule: cleanText(original.Rule), Title: cleanText(original.Title), Level: original.Level, Time: stamp(original.Time), First: stamp(original.First), Last: stamp(original.Last), Count: original.Count, EventIDs: append([]string{}, original.EventIDs...)}
+	if utf8.RuneCountInString(current.Rule) > 200 || utf8.RuneCountInString(current.Title) > 4096 || len(current.EventIDs) > 100_000 {
+		return Alert{}, ErrInvalid
+	}
+	seen := map[string]bool{}
+	for _, id := range current.EventIDs {
+		if !identifier.MatchString(id) || events != nil && !events[id] || seen[id] {
+			return Alert{}, ErrInvalid
+		}
+		seen[id] = true
+	}
+	var err error
+	current.Group, err = cleanFields(original.Group)
+	if err != nil {
+		return Alert{}, err
+	}
+	current.Payload, err = cleanJSON(original.Payload)
+	if err != nil {
+		return Alert{}, err
+	}
+	return current, nil
+}
+
 func normalizeRun(input RunInput) (RunInput, string, error) {
 	if input.ID != "" && !identifier.MatchString(input.ID) || !validTime(input.Made) || !modePattern.MatchString(input.Mode) || len(input.Events) > 1_000_000 || len(input.Alerts) > 500_000 {
 		return RunInput{}, "", ErrInvalid
@@ -162,15 +209,11 @@ func normalizeRun(input RunInput) (RunInput, string, error) {
 	}
 	events := map[string]bool{}
 	for _, original := range input.Events {
-		if !identifier.MatchString(original.ID) || events[original.ID] || !validTime(original.Time) {
+		if events[original.ID] {
 			return RunInput{}, "", ErrInvalid
 		}
 		events[original.ID] = true
-		current := Event{ID: original.ID, Time: stamp(original.Time), Source: cleanText(original.Source), Ref: cleanText(original.Ref)}
-		if utf8.RuneCountInString(current.Source) > 100 || len(current.Ref) > 16384 {
-			return RunInput{}, "", ErrInvalid
-		}
-		current.Fields, err = cleanFields(original.Fields)
+		current, err := normalizeEvent(original)
 		if err != nil {
 			return RunInput{}, "", err
 		}
@@ -178,26 +221,11 @@ func normalizeRun(input RunInput) (RunInput, string, error) {
 	}
 	alerts := map[string]bool{}
 	for _, original := range input.Alerts {
-		if !identifier.MatchString(original.ID) || alerts[original.ID] || !levels[original.Level] || original.Count < 1 || !validTime(original.Time) || !validTime(original.First) || !validTime(original.Last) || original.Last.Before(original.First) {
+		if alerts[original.ID] {
 			return RunInput{}, "", ErrInvalid
 		}
 		alerts[original.ID] = true
-		current := Alert{ID: original.ID, Rule: cleanText(original.Rule), Title: cleanText(original.Title), Level: original.Level, Time: stamp(original.Time), First: stamp(original.First), Last: stamp(original.Last), Count: original.Count, EventIDs: append([]string{}, original.EventIDs...)}
-		if utf8.RuneCountInString(current.Rule) > 200 || utf8.RuneCountInString(current.Title) > 4096 || len(current.EventIDs) > 100_000 {
-			return RunInput{}, "", ErrInvalid
-		}
-		seen := map[string]bool{}
-		for _, id := range current.EventIDs {
-			if !events[id] || seen[id] {
-				return RunInput{}, "", ErrInvalid
-			}
-			seen[id] = true
-		}
-		current.Group, err = cleanFields(original.Group)
-		if err != nil {
-			return RunInput{}, "", err
-		}
-		current.Payload, err = cleanJSON(original.Payload)
+		current, err := normalizeAlert(original, events)
 		if err != nil {
 			return RunInput{}, "", err
 		}
@@ -218,6 +246,13 @@ func normalizeRun(input RunInput) (RunInput, string, error) {
 }
 
 func normalizeQuery(query Query) (Query, error) {
+	if query.SHA256 != "" {
+		digest, ok := event.ObservableValue("sha256", query.SHA256)
+		if !ok {
+			return query, ErrInvalid
+		}
+		query.SHA256 = digest
+	}
 	if query.Limit == 0 {
 		query.Limit = 100
 	}

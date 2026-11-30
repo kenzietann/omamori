@@ -16,15 +16,35 @@ func pressType(t testing.TB, model Model, kind tea.KeyType) Model {
 	return updated.(Model)
 }
 
-// openTask moves the menu to a task and presses enter.
+// menuAt starts a workflow test at its real menu entry. Variant shortcuts
+// live in global search and the base workflows live in their workspace.
+func menuAt(model Model, task string) Model {
+	for _, item := range menuItems {
+		if item.task != task || item.kind != menuTask {
+			continue
+		}
+		model.group = item.group
+		model.groupOrigin = slices.IndexFunc(workspaces, func(m menuItem) bool { return m.kind == menuGroup && m.group == item.group })
+		model.menuFiltering = item.modeOnly
+		model.menuQuery = ""
+		if item.modeOnly {
+			model.menuQuery = item.label
+		}
+		model.cursor = slices.IndexFunc(model.menuMatches(), func(m menuItem) bool { return m.task == task && m.kind == menuTask })
+		if model.cursor >= 0 {
+			return model
+		}
+	}
+	panic("unknown task " + task)
+}
+
+func exposureMenuWith(target string, backend *fakeBackend, defaults Defaults) Model {
+	return menuAt(newModelWith(target, backend, defaults), "")
+}
+
 func openTask(t testing.TB, backend *fakeBackend, defaults Defaults, task string) Model {
 	t.Helper()
-	index := slices.IndexFunc(menuItems, func(item menuItem) bool { return item.task == task })
-	if index < 0 {
-		t.Fatalf("the menu has no %s", task)
-	}
-	model, _ := pressAll(t, newModelWith("/work/logs", backend, defaults), append(slices.Repeat([]string{"down"}, index), "enter")...)
-
+	model, _ := press(t, menuAt(newModelWith("/work/logs", backend, defaults), task), "enter")
 	return model
 }
 
@@ -41,7 +61,7 @@ func openForm(t testing.TB, backend *fakeBackend, defaults Defaults, task string
 // fieldAt moves the cursor to the field with the key.
 func fieldAt(t testing.TB, model Model, key string) Model {
 	t.Helper()
-	index := slices.IndexFunc(forms[model.task], func(field formField) bool { return field.key == key })
+	index := slices.IndexFunc(model.formFields(), func(field formField) bool { return field.key == key })
 	if index < 0 {
 		t.Fatalf("the form of %s has no %s", model.task, key)
 	}
@@ -61,7 +81,7 @@ func choose(t testing.TB, model Model, key, value string) Model {
 	t.Helper()
 	model = fieldAt(t, model, key)
 	for range 20 {
-		if model.fieldValue(forms[model.task][model.formCursor]) == value {
+		if model.fieldValue(model.formFields()[model.formCursor]) == value {
 			return model
 		}
 		model = pressType(t, model, tea.KeyRight)
@@ -141,6 +161,7 @@ func TestRuleDraftDefaultsAreMediumAndThreeAnswers(t *testing.T) {
 
 func TestFormTextIsTextAndQDoesNotQuit(t *testing.T) {
 	model := openForm(t, &fakeBackend{choices: []Choice{localChoice}}, Defaults{}, TaskRuleDraft)
+	model = fieldAt(t, model, "goal")
 	model, command := press(t, model, "q")
 	if isQuit(command) || model.quitting || model.formValue("goal") != "q" {
 		t.Fatalf("q quit or was lost: %q", model.formValue("goal"))
@@ -157,6 +178,7 @@ func TestFormTextIsTextAndQDoesNotQuit(t *testing.T) {
 	if len([]rune(model.formValues["goal"])) != 299 {
 		t.Fatal("backspace did not remove a rune")
 	}
+	model = fieldAt(t, model, "ruleSource")
 	model = pressType(t, model, tea.KeyUp)
 	if model.formCursor != len(forms[TaskRuleDraft])-1 {
 		t.Fatalf("up from the first field went to %d", model.formCursor)
@@ -220,7 +242,7 @@ func TestFormValuesAreSharedButOnlyTheFieldsOfTheTaskAreSent(t *testing.T) {
 	model = fill(t, model, "assets", "assets.yml")
 	model = choose(t, model, "format", "web")
 	model, _ = press(t, model, "esc")
-	model.cursor = slices.IndexFunc(menuItems, func(item menuItem) bool { return item.task == TaskForensics })
+	model = menuAt(model, TaskForensics)
 	model, _ = pressAll(t, model, "enter")
 	if model.step != stepForm || !strings.Contains(model.View(), "assets.yml") {
 		t.Fatalf("the asset list was not kept: step %d", model.step)
@@ -230,7 +252,7 @@ func TestFormValuesAreSharedButOnlyTheFieldsOfTheTaskAreSent(t *testing.T) {
 		t.Fatalf("forensics got %+v", got)
 	}
 
-	model.cursor = 0
+	model = menuAt(model, "")
 	model.step = stepMenu
 	model, _ = pressAll(t, model, "enter", "enter", "enter")
 	if got := backend.setups[len(backend.setups)-1]; got.Task != "" || got.Options != (Options{}) || got.Rule != (RuleInput{}) {

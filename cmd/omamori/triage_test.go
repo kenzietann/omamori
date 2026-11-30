@@ -183,8 +183,13 @@ func TestTheTriageSettingsThatAreWrongStopBeforeTheScreen(t *testing.T) {
 }
 
 func TestTaskBInTheMenuNeedsAnAuthLogInTheFolder(t *testing.T) {
+	chooseTriage := func(model tui.Model) tui.Model {
+		update, _ := model.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+		update, _ = update.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("log triage")})
+		return press(t, update.(tui.Model), tea.KeyEnter)
+	}
 	without := runCommand(t, []string{"ui", t.TempDir()}, nil, nil)
-	blocked := press(t, without.screens[0], tea.KeyDown, tea.KeyEnter)
+	blocked := chooseTriage(without.screens[0])
 	if !strings.Contains(blocked.View(), "Task B needs the log file auth.log in the target folder. Start Omamori with the log: omamori triage <log file>") {
 		t.Errorf("a folder without auth.log:\n%s", blocked.View())
 	}
@@ -193,7 +198,7 @@ func TestTaskBInTheMenuNeedsAnAuthLogInTheFolder(t *testing.T) {
 	data, _ := os.ReadFile(triageLog(t))
 	os.WriteFile(filepath.Join(folder, "auth.log"), data, 0o600)
 	with := runCommand(t, []string{"ui", folder}, nil, nil)
-	started := press(t, with.screens[0], tea.KeyDown, tea.KeyEnter)
+	started := chooseTriage(with.screens[0])
 	if !strings.Contains(started.View(), "Choose the AI provider") {
 		t.Errorf("a folder with auth.log:\n%s", started.View())
 	}

@@ -63,6 +63,10 @@ class Omamori < Formula
     bin.install "omamori"
   end
 
+  def caveats
+    "Open the terminal workspace and configure native SIEM collection with: omamori ui"
+  end
+
   test do
     assert_match version.to_s, shell_output("#{bin}/omamori version")
   end

@@ -70,6 +70,8 @@ type Alert struct {
 // Query has bounded pagination. From and To are inclusive. Field/Value is an exact
 // match on sanitized stored values; Text is a literal case-insensitive substring.
 type Query struct {
+	// SHA256 matches exact file digests across current and historical field spellings.
+	SHA256                                                         string
 	RunID, CaseID, Text, Source, Level, Rule, Field, Value, Status string
 	From, To                                                       time.Time
 	Limit, Offset                                                  int

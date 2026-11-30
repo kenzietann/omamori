@@ -111,14 +111,16 @@ func runRule(args []string, env environment) int {
 		}
 		sources = append(sources, absolute)
 	}
-	read, err := intake.Read(paths, options)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	read, err := intake.ReadContext(ctx, paths, options)
 	if err != nil {
 		return fail(err)
 	}
 	if len(read.Events) == 0 {
 		return fail(errors.New("no event could be read from the logs. Give the format with --format"))
 	}
-	clean, err := readBenign(benign, paths, options)
+	clean, err := readBenign(ctx, benign, paths, options)
 	if err != nil {
 		return fail(err)
 	}
@@ -136,8 +138,6 @@ func runRule(args []string, env environment) int {
 		target = filepath.Dir(target)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	config := ruledraft.Config{
@@ -184,7 +184,7 @@ const maxBenign = 20
 // readBenign reads the logs that the user gives as clean. They must be apart from the logs that are searched,
 // because a clean copy of an example would refuse every rule. Clean logs that give no event are refused too:
 // a check that ran on nothing must not look like a check that passed.
-func readBenign(benign, logs []string, options intake.Options) ([]event.Event, error) {
+func readBenign(ctx context.Context, benign, logs []string, options intake.Options) ([]event.Event, error) {
 	if len(benign) == 0 {
 		return nil, nil
 	}
@@ -198,7 +198,7 @@ func readBenign(benign, logs []string, options intake.Options) ([]event.Event, e
 			}
 		}
 	}
-	read, err := intake.Read(benign, options)
+	read, err := intake.ReadContext(ctx, benign, options)
 	if err != nil {
 		return nil, fmt.Errorf("the clean logs cannot be read: %w", err)
 	}

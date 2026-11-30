@@ -8,13 +8,13 @@ import (
 
 func TestTaskBGoesThroughTheSameSetupAndAsksTheBackendForTheTask(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, preview: "p", title: "Task B: Log triage", runner: finishedRunner("the report", true)}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "down", "enter", "enter", "enter")
+	model, _ := pressAll(t, menuAt(newModelWith("/work/project", backend, Defaults{}), TaskTriage), "enter", "enter", "enter")
 
 	if model.step != stepConsent || len(backend.setups) != 1 || backend.setups[0].Task != TaskTriage || backend.setups[0].Replay {
 		t.Fatalf("step = %d, setups = %+v", model.step, backend.setups)
 	}
 
-	taskA, _ := pressAll(t, newModelWith("/work/project", &fakeBackend{choices: []Choice{localChoice}, preview: "p"}, Defaults{}), "enter", "enter", "enter")
+	taskA, _ := pressAll(t, exposureMenuWith("/work/project", &fakeBackend{choices: []Choice{localChoice}, preview: "p"}, Defaults{}), "enter", "enter", "enter")
 	if taskA.step != stepConsent {
 		t.Fatalf("step = %d", taskA.step)
 	}
@@ -23,13 +23,13 @@ func TestTaskBGoesThroughTheSameSetupAndAsksTheBackendForTheTask(t *testing.T) {
 func TestTaskBStartsDirectlyWithSavedChoicesAndPassesTheTask(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{savedChoice}, preview: "p", runner: finishedRunner("r", true)}
 
-	model := newModelWith("/work/project", backend, Defaults{ProviderID: "openai", Model: "gpt-x"}).WithTask(TaskTriage)
+	model := exposureMenuWith("/work/project", backend, Defaults{ProviderID: "openai", Model: "gpt-x"}).WithTask(TaskTriage)
 
 	if model.step != stepConsent || len(backend.setups) != 1 || backend.setups[0] != (Setup{Task: TaskTriage, ProviderID: "openai", Model: "gpt-x"}) {
 		t.Errorf("step = %d, setups = %+v", model.step, backend.setups)
 	}
 
-	blocked := newModelWith("/work/project", &fakeBackend{choices: []Choice{savedChoice}, taskReadyErr: errors.New("no log")}, Defaults{ProviderID: "openai", Model: "gpt-x"}).WithTask(TaskTriage)
+	blocked := exposureMenuWith("/work/project", &fakeBackend{choices: []Choice{savedChoice}, taskReadyErr: errors.New("no log")}, Defaults{ProviderID: "openai", Model: "gpt-x"}).WithTask(TaskTriage)
 	if blocked.step != stepMenu || !strings.Contains(blocked.View(), "no log") {
 		t.Errorf("a task that is not ready started: step = %d", blocked.step)
 	}
@@ -53,7 +53,7 @@ func TestTheNameOfTheTaskIsUsedOnTheRunHeaderTheStatusLineAndTheResults(t *testi
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			backend := &fakeBackend{choices: []Choice{localChoice}, preview: "p", title: testCase.title, label: testCase.label, runner: finishedRunner("the report", true, "a step")}
-			model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+			model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 			started, command := press(t, model, "enter")
 
 			if status := started.View(); !strings.Contains(status, testCase.wantStatus) {
@@ -75,7 +75,7 @@ func TestTheNameOfTheTaskIsUsedOnTheRunHeaderTheStatusLineAndTheResults(t *testi
 func TestTheTitleAndTheLabelAreShownSafely(t *testing.T) {
 	hostile := "evil\x1b[2J\u202e"
 	backend := &fakeBackend{choices: []Choice{localChoice}, preview: "p", title: "Task Z: " + hostile, label: hostile, runner: finishedRunner("r", true)}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 	started, command := press(t, model, "enter")
 	finished := settle(started, command)
 
@@ -91,7 +91,7 @@ func TestTheTitleAndTheLabelAreShownSafely(t *testing.T) {
 func TestAReplayStartsAtTheDryRunWithoutAProviderAndSavesNoSettings(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, summary: "REPLAY SUMMARY", preview: "FULL", label: "REPLAY", consent: "This is a REPLAY. Nothing is sent to any provider.", runner: finishedRunner("the report", true)}
 
-	model := newModelWith("/work/project", backend, Defaults{}).WithReplay()
+	model := exposureMenuWith("/work/project", backend, Defaults{}).WithReplay()
 
 	if model.step != stepConsent || len(backend.setups) != 1 || backend.setups[0] != (Setup{Replay: true}) {
 		t.Fatalf("step = %d, setups = %+v: a replay needs no provider, model or key", model.step, backend.setups)
@@ -118,7 +118,7 @@ func TestAReplayStartsAtTheDryRunWithoutAProviderAndSavesNoSettings(t *testing.T
 func TestAReplayThatCannotStartSaysWhyInTheMenuAndStartsNothing(t *testing.T) {
 	failing := &fakeBackend{choices: []Choice{localChoice}, prepareErr: errors.New("the recording cannot be used for this task")}
 
-	model := newModelWith("/work/project", failing, Defaults{}).WithReplay()
+	model := exposureMenuWith("/work/project", failing, Defaults{}).WithReplay()
 
 	if model.step != stepMenu || !strings.Contains(model.View(), "The recording cannot be replayed: the recording cannot be used for this task") || failing.confirmed != 0 {
 		t.Errorf("step = %d:\n%s", model.step, model.View())

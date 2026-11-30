@@ -281,6 +281,18 @@ func TestJSONLines(t *testing.T) {
 	}
 }
 
+func TestJSONCannotSupplyListEnrichment(t *testing.T) {
+	got, stats := parseOne(t, FormatJSON, `{"timestamp":"2026-11-18T09:00:00Z","indicator":"printer","indicator_type":"ip","indicator_where":"src_ip","asset":"printer","src_asset":"left","dst_asset":"right","src_ip":"192.0.2.1"}`)
+	if stats.Events != 1 || got.Fields[event.SourceIP] != "192.0.2.1" {
+		t.Fatal("expected a normalized event retaining its source address")
+	}
+	for _, name := range []string{"indicator", "indicator_type", "indicator_where", "asset", "src_asset", "dst_asset"} {
+		if _, found := got.Fields[name]; found {
+			t.Errorf("input supplied the reserved field %q", name)
+		}
+	}
+}
+
 func TestJSONValuesAreCleanedAndLimited(t *testing.T) {
 	deep := `{"timestamp":"2026-11-10T08:15:02Z","a":{"a":{"a":{"a":{"a":{"a":{"a":{"a":{"a":"too deep"}}}}}}}},"msg":"line one\nline two\u001b[2J","big":"` + strings.Repeat("x", 5000) + `"}`
 	got, stats := parseOne(t, FormatJSON, deep)

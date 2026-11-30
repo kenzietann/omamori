@@ -112,8 +112,8 @@ type chatResponse struct {
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
+		PromptTokens     *int64 `json:"prompt_tokens"`
+		CompletionTokens *int64 `json:"completion_tokens"`
 	} `json:"usage"`
 }
 
@@ -121,7 +121,7 @@ func (client *Client) Send(ctx context.Context, request wire.Request) (wire.Resp
 	response, err := client.exchange(ctx, request)
 
 	var rejection *wire.Rejection
-	if client.fallbackEffort == "" || client.effort != "" || !errors.As(err, &rejection) || rejection.Param != "reasoning_effort" {
+	if request.SingleAttempt || client.fallbackEffort == "" || client.effort != "" || !errors.As(err, &rejection) || rejection.Param != "reasoning_effort" {
 		return response, err
 	}
 
@@ -132,6 +132,11 @@ func (client *Client) Send(ctx context.Context, request wire.Request) (wire.Resp
 	}
 
 	return response, err
+}
+
+func (client *Client) RequestBytes(request wire.Request) (int, error) {
+	body, err := client.buildBody(request)
+	return len(body), err
 }
 
 func (client *Client) exchange(ctx context.Context, request wire.Request) (wire.Response, error) {
@@ -183,10 +188,14 @@ func (client *Client) buildBody(request wire.Request) ([]byte, error) {
 		return nil, err
 	}
 
+	limit, err := request.OutputLimit(maxOutputTokens)
+	if err != nil {
+		return nil, err
+	}
 	body := map[string]any{
 		"model":               client.model,
 		"messages":            messages,
-		client.maxTokensField: maxOutputTokens,
+		client.maxTokensField: limit,
 	}
 	if tools := buildTools(request.Tools); len(tools) > 0 {
 		body["tools"] = tools
@@ -288,22 +297,27 @@ func buildTools(tools []wire.Tool) []map[string]any {
 
 func parseResponse(answer []byte) (wire.Response, error) {
 	var decoded chatResponse
-	if err := json.Unmarshal(answer, &decoded); err != nil || len(decoded.Choices) == 0 {
+	if err := json.Unmarshal(answer, &decoded); err != nil {
 		return wire.Response{}, wire.ErrBadResponse
 	}
 
+	usage := wire.Measured(decoded.Usage.PromptTokens, decoded.Usage.CompletionTokens)
+	response := wire.Response{Usage: usage, TokensUsed: usage.Total()}
+	if len(decoded.Choices) == 0 {
+		return response, wire.ErrBadResponse
+	}
 	choice := decoded.Choices[0]
 	if choice.FinishReason == "content_filter" || choice.Message.Refusal != "" {
-		return wire.Response{}, wire.ErrRefused
+		return response, wire.ErrRefused
 	}
 
-	response := wire.Response{Text: choice.Message.Content, TokensUsed: decoded.Usage.PromptTokens + decoded.Usage.CompletionTokens}
+	response.Text = choice.Message.Content
 	for _, call := range choice.Message.ToolCalls {
 		response.ToolCalls = append(response.ToolCalls, wire.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: wire.ParseArguments(call.Function.Arguments)})
 	}
 
 	if choice.FinishReason == "length" && len(response.ToolCalls) > 0 {
-		return wire.Response{}, wire.ErrBadResponse
+		return wire.Response{Usage: usage, TokensUsed: usage.Total()}, wire.ErrBadResponse
 	}
 
 	return response, nil

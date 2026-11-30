@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -12,11 +13,14 @@ var (
 )
 
 type progress struct {
-	requests    int
-	tokens      int
-	provider    string
-	maxRequests int
-	maxTokens   int
+	requests        int
+	tokens          int
+	provider        string
+	maxRequests     int
+	maxTokens       int
+	download        bool
+	received, total int64
+	receiving       bool
 }
 
 // read takes one step text. It returns true when the text only moves the live line and is not worth
@@ -51,11 +55,8 @@ func (current progress) percent() int {
 
 const barWidth = 12
 
-func (current progress) bar() string {
-	filled := (current.percent()*barWidth + 99) / 100
-	if current.percent() == 0 {
-		filled = 0
-	}
+func progressBar(percent int) string {
+	filled := (percent*barWidth + 99) / 100
 
 	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", barWidth-filled) + "]"
 }
@@ -88,4 +89,50 @@ func grouped(number int) string {
 	}
 
 	return out.String()
+}
+
+// DownloadStep carries a measurement through the same stream as other runner steps.
+// Only a download plan interprets these messages as transfer updates.
+func DownloadStep(received, total int64) string {
+	return fmt.Sprintf("download-bytes %d %d", received, total)
+}
+
+func (current *progress) readTransfer(text string) bool {
+	if !current.download {
+		return false
+	}
+	rest, ok := strings.CutPrefix(text, "download-bytes ")
+	if !ok {
+		return false
+	}
+	r, t, ok := strings.Cut(rest, " ")
+	received, errRead := strconv.ParseInt(r, 10, 64)
+	total, errTotal := strconv.ParseInt(t, 10, 64)
+	if !ok || errRead != nil || errTotal != nil || received < 0 || total < -1 {
+		return false
+	}
+	current.received, current.total, current.receiving = received, total, true
+	return true
+}
+
+func (current progress) transferText() string {
+	if !current.receiving {
+		return "Connecting to CISA’s mirror…"
+	}
+	if current.total <= 0 {
+		return "Downloading  " + byteCount(current.received) + " received"
+	}
+	percent := min(int(float64(current.received)/float64(current.total)*100), 100)
+	return fmt.Sprintf("Downloading  %d%% %s  %s / %s", percent, progressBar(percent), byteCount(current.received), byteCount(current.total))
+}
+
+func byteCount(n int64) string {
+	switch {
+	case n >= 1<<20:
+		return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+	case n >= 1<<10:
+		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }

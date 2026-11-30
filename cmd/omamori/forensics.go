@@ -6,8 +6,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/kenzietann/omamori/internal/analysisrun"
@@ -255,6 +257,24 @@ func loadFileRules(folder string, none bool) (*filerules.Set, error) {
 	return &set, nil
 }
 
+func readManifest(path string) ([]byte, error) {
+	refused := errors.New("the manifest cannot be read")
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, refused
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
+		return nil, refused
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxManifestBytes+1))
+	if err != nil || len(data) > maxManifestBytes {
+		return nil, refused
+	}
+	return data, nil
+}
+
 func runForensicsVerify(args []string, env environment) int {
 	flags := flag.NewFlagSet("forensics verify", flag.ContinueOnError)
 	paths, err := splitFlags(flags, args)
@@ -267,13 +287,9 @@ func runForensicsVerify(args []string, env environment) int {
 		return exitFailed
 	}
 
-	info, err := os.Stat(paths[0])
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifestBytes {
-		return fail(errors.New("the manifest cannot be read"))
-	}
-	manifest, err := os.ReadFile(paths[0])
+	manifest, err := readManifest(paths[0])
 	if err != nil {
-		return fail(errors.New("the manifest cannot be read"))
+		return fail(err)
 	}
 	differences, checked, err := forensics.Verify(paths[1], manifest)
 	if err != nil {
@@ -289,7 +305,7 @@ func runForensicsVerify(args []string, env environment) int {
 	}
 	fmt.Fprintf(env.stdout, "Checked %d files. %d are not as the manifest says.\n", checked, changed)
 	fmt.Fprintln(env.stdout, "This compares the files with this manifest. Compare the SHA-256 of the manifest itself with the one you wrote down when it was made.")
-	if changed > 0 {
+	if changed > 0 || checked == 0 {
 		return exitFailed
 	}
 

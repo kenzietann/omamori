@@ -247,7 +247,7 @@ func ReadContext(ctx context.Context, paths []string, options Options) (Result, 
 			result.Skipped = append(result.Skipped, current.name+": cannot be opened")
 			continue
 		}
-		events, stats, err := Parse(contextReader{ctx, file}, current.name, options)
+		events, stats, err := Parse(ReaderWithContext(ctx, file), current.name, options)
 		file.Close()
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
@@ -269,6 +269,11 @@ func ReadContext(ctx context.Context, paths []string, options Options) (Result, 
 	event.Sort(result.Events)
 
 	return result, nil
+}
+
+// ReaderWithContext stops streaming evidence between reads when its operation is cancelled.
+func ReaderWithContext(ctx context.Context, reader io.Reader) io.Reader {
+	return contextReader{ctx, reader}
 }
 
 type contextReader struct {

@@ -1,4 +1,4 @@
-# Builds and publishes a release when a tag like v0.2.0 is pushed, then updates the Homebrew tap. The tag is pushed by hand.
+# Publishes the archives tested on Linux and macOS after a release tag is pushed.
 name: release
 
 on:
@@ -6,24 +6,32 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+
   release:
     runs-on: ubuntu-latest
+    needs: verify
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
-      - name: Test
-        run: go test ./...
-      - name: Build
-        run: scripts/release.sh "$GITHUB_REF_NAME"
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: omamori-release-archives
+          path: dist
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          (cd dist && sha256sum -c checksums.txt)
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt \
             --title "Omamori $GITHUB_REF_NAME" --notes-file dist/notes.md --verify-tag
       - name: Update the Homebrew tap

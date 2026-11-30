@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kenzietann/omamori/internal/nativereview"
 	"github.com/kenzietann/omamori/internal/sanitizer"
 )
 
@@ -63,15 +64,20 @@ type ToolSpec struct {
 }
 
 type Request struct {
-	System   string
-	Messages []Message
-	Tools    []ToolSpec
+	// Zero preserves the provider's normal output budget. Consent previews and
+	// replay recordings produced before this field was added retain their wire shape.
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+	NativeFactRefs  []string `json:"native_fact_refs,omitempty"`
+	System          string
+	Messages        []Message
+	Tools           []ToolSpec
 }
 
 type Response struct {
 	Text       string
 	ToolCalls  []ToolCall
 	TokensUsed int
+	Usage      TokenUsage
 }
 
 func ValidToolCall(call ToolCall) bool {
@@ -88,7 +94,8 @@ func ValidToolCall(call ToolCall) bool {
 }
 
 type SafeRequest struct {
-	request Request
+	request       Request
+	singleAttempt bool
 }
 
 func (safe SafeRequest) Request() Request {
@@ -109,7 +116,23 @@ type Sender struct {
 }
 
 func New(provider Provider, projectDirectory string) (*Sender, error) {
-	if provider == nil || projectDirectory == "" {
+	if provider == nil {
+		return nil, ErrInvalidSetup
+	}
+	return newSender(provider, projectDirectory)
+}
+
+// PreviewRequest uses the outbound guard without creating a provider or authorizing a send.
+func PreviewRequest(projectDirectory string, request Request) (Request, error) {
+	guard, err := newSender(nil, projectDirectory)
+	if err != nil {
+		return Request{}, err
+	}
+	return guard.Preview(request)
+}
+
+func newSender(provider Provider, projectDirectory string) (*Sender, error) {
+	if projectDirectory == "" {
 		return nil, ErrInvalidSetup
 	}
 
@@ -157,11 +180,24 @@ func (sender *Sender) Preview(request Request) (Request, error) {
 }
 
 func (sender *Sender) Send(ctx context.Context, request Request) (Response, error) {
+	return sender.send(ctx, request, maxRetries)
+}
+
+// SendOnce uses one guarded provider attempt. A continuous reviewer owns its own
+// durable pacing and must never incur hidden retries after reserving a window.
+func (sender *Sender) SendOnce(ctx context.Context, request Request) (Response, error) {
+	return sender.send(ctx, request, 0)
+}
+
+func (sender *Sender) send(ctx context.Context, request Request, retries int) (Response, error) {
 	if !sender.authorized {
 		return Response{}, ErrNotAuthorized
 	}
 
-	for attempt := 0; attempt <= maxRetries; attempt++ {
+	if _, limited := ctx.Value(reservationKey{}).(RequestCost); limited {
+		retries = 0
+	}
+	for attempt := 0; attempt <= retries; attempt++ {
 		if ctx.Err() != nil {
 			return Response{}, ErrCancelled
 		}
@@ -177,25 +213,34 @@ func (sender *Sender) Send(ctx context.Context, request Request) (Response, erro
 			}
 		}
 
+		safe.singleAttempt = retries == 0
+		if err := verifyReservation(ctx, sender.provider, safe); err != nil {
+			return Response{}, err
+		}
 		sender.attempts++
 		response, err := sender.provider.Send(ctx, safe)
 		if err == nil {
 			return response, nil
 		}
+		// Retain reported accounting on a rejected response without exposing its content.
+		accounting := Response{Usage: response.Usage, TokensUsed: response.TokensUsed}
 		if ctx.Err() != nil {
-			return Response{}, ErrCancelled
+			return accounting, ErrCancelled
 		}
 		switch {
 		case errors.Is(err, ErrRefused):
-			return Response{}, ErrRefused
+			return accounting, ErrRefused
 		case errors.Is(err, ErrAuth):
-			return Response{}, ErrAuth
+			return accounting, ErrAuth
 		case !errors.Is(err, ErrTemporary):
 			if DetailOf(err) != "" {
-				return Response{}, err
+				return accounting, err
 			}
 
-			return Response{}, ErrProviderFailed
+			return accounting, ErrProviderFailed
+		}
+		if attempt == retries {
+			return accounting, ErrProviderFailed
 		}
 	}
 
@@ -232,7 +277,7 @@ func (sender *Sender) clean(request Request, neutralize bool) Request {
 		return cleaned
 	}
 
-	safe := Request{System: clean(request.System)}
+	safe := Request{System: clean(request.System), MaxOutputTokens: request.MaxOutputTokens, NativeFactRefs: slices.Clone(request.NativeFactRefs)}
 	for _, message := range request.Messages {
 		safeMessage := Message{Role: message.Role, Text: clean(message.Text), ToolCallID: message.ToolCallID}
 
@@ -288,10 +333,13 @@ func isDigit(character rune) bool {
 }
 
 func validate(request Request) error {
-	if len(request.Messages) == 0 {
+	if len(request.Messages) == 0 || request.MaxOutputTokens < 0 || request.MaxOutputTokens > 16000 {
 		return ErrInvalidRequest
 	}
 
+	if !nativereview.ValidRefs(request.NativeFactRefs) {
+		return ErrInvalidRequest
+	}
 	if len(request.Tools) > maxTools {
 		return ErrInvalidRequest
 	}

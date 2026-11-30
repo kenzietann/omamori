@@ -1,6 +1,7 @@
 package forensics
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -34,6 +35,13 @@ type Result struct {
 var manifestLimit = MaxManifestBytes
 
 func Run(folder string, set rules.Set, rulesFrom string, options Options, now time.Time) (Result, error) {
+	return RunContext(context.Background(), folder, set, rulesFrom, options, now)
+}
+
+func RunContext(ctx context.Context, folder string, set rules.Set, rulesFrom string, options Options, now time.Time) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	if options.FileRules != nil {
 		merged, err := WithFileRules(set, *options.FileRules)
 		if err != nil {
@@ -41,7 +49,7 @@ func Run(folder string, set rules.Set, rulesFrom string, options Options, now ti
 		}
 		set = merged
 	}
-	collected, err := Collect(folder, options)
+	collected, err := collect(ctx, folder, options)
 	if err != nil {
 		return Result{}, err
 	}
@@ -59,11 +67,15 @@ func Run(folder string, set rules.Set, rulesFrom string, options Options, now ti
 		hashes[entry.Path] = entry.SHA256
 	}
 
+	evaluated, err := set.EvaluateContext(ctx, collected.Events)
+	if err != nil {
+		return Result{}, err
+	}
 	return Result{
 		Outcome: detect.Outcome{
 			Hashes: hashes, Host: collected.Host,
 			Intake: intake.Result{Events: collected.Events, Files: collected.Files, Skipped: collected.Manifest.Skipped},
-			Result: set.Evaluate(collected.Events), Rules: len(set.Rules()), RulesFrom: rulesFrom, Made: now, Location: options.Location,
+			Result: evaluated, Rules: len(set.Rules()), RulesFrom: rulesFrom, Made: now, Location: options.Location,
 		},
 		Manifest: collected.Manifest, ManifestText: text, ManifestSHA256: digest, Label: filepath.Base(filepath.Clean(folder)), Product: collected.Product,
 	}, nil

@@ -160,3 +160,37 @@ func TestCaseFiltersCannotBorrowAnUnattachedAlert(t *testing.T) {
 		t.Fatalf("borrowed an unattached high alert for run filtering: %d %v", len(found), err)
 	}
 }
+
+func TestFileHashPivotReadsLegacyFieldsAndOnlyExactDigests(t *testing.T) {
+	ctx := t.Context()
+	db, err := Open(ctx, Config{DSN: ":memory:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	digest := strings.Repeat("ab", 32)
+	now := time.Now().UTC()
+	input := RunInput{Mode: "test", Made: now, Events: []Event{{ID: "e1", Time: now, Source: "legacy", Ref: "file:1", Fields: map[string]string{"file_hash": digest}}, {ID: "e2", Time: now, Source: "wrong", Ref: "file:2", Fields: map[string]string{"message": digest, "file_hash": digest + "aa"}}}, Alerts: []Alert{{ID: "a1", Rule: "rule", Title: "File finding", Time: now, First: now, Last: now, Level: "high", Count: 1, EventIDs: []string{"e1"}}}}
+	run, err := db.SaveRun(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed the spelling a v1 database could have retained before canonicalization.
+	mixed := "Ab" + digest[2:]
+	if _, err := db.sql.ExecContext(ctx, "UPDATE omamori_event_fields SET field_value=?,value_hash=? WHERE run_id=? AND event_id='e1' AND field_name='file_hash'", mixed, hash(mixed), run.ID); err != nil {
+		t.Fatal(err)
+	}
+	q := Query{SHA256: strings.ToUpper(digest)}
+	events, err := db.SearchEvents(ctx, q)
+	if err != nil || len(events) != 1 || events[0].ID != "e1" {
+		t.Fatal(events, err)
+	}
+	alerts, err := db.SearchAlerts(ctx, q)
+	if err != nil || len(alerts) != 1 || alerts[0].ID != "a1" {
+		t.Fatal(alerts, err)
+	}
+	counts, err := db.EventSourceCounts(ctx, q)
+	if err != nil || len(counts) != 1 || counts["legacy"] != 1 {
+		t.Fatal(counts, err)
+	}
+}

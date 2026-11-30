@@ -80,6 +80,16 @@ func (db *DB) conditions(kind string, query Query) (string, []any) {
 			add(`(EXISTS(SELECT 1 FROM omamori_alert_fields f WHERE f.run_id=a.run_id AND f.alert_id=a.alert_id AND f.field_name=? AND f.value_hash=? AND f.field_value=?) OR EXISTS(SELECT 1 FROM omamori_alert_events l JOIN omamori_event_fields f ON f.run_id=l.run_id AND f.event_id=l.event_id WHERE l.run_id=a.run_id AND l.alert_id=a.alert_id AND f.field_name=? AND f.value_hash=? AND f.field_value=?))`, query.Field, hash(query.Value), query.Value, query.Field, hash(query.Value), query.Value)
 		}
 	}
+	if query.SHA256 != "" {
+		// Older stored imports used hash or file_hash and preserved case. Compare
+		// the full hexadecimal value without rewriting their immutable evidence.
+		const digestMatch = "f.field_name IN ('sha256','file_hash','hash') AND LOWER(f.field_value)=?"
+		if kind == "event" {
+			add("EXISTS(SELECT 1 FROM omamori_event_fields f WHERE f.run_id=e.run_id AND f.event_id=e.event_id AND "+digestMatch+")", query.SHA256)
+		} else {
+			add("(EXISTS(SELECT 1 FROM omamori_alert_fields f WHERE f.run_id=a.run_id AND f.alert_id=a.alert_id AND "+digestMatch+") OR EXISTS(SELECT 1 FROM omamori_alert_events l JOIN omamori_event_fields f ON f.run_id=l.run_id AND f.event_id=l.event_id WHERE l.run_id=a.run_id AND l.alert_id=a.alert_id AND "+digestMatch+"))", query.SHA256, query.SHA256)
+		}
+	}
 	return strings.Join(where, " AND "), args
 }
 
@@ -193,4 +203,33 @@ func (db *DB) Timeline(ctx context.Context, query Query) ([]TimelineEntry, error
 		return nil, dbError(ctx, err)
 	}
 	return result, nil
+}
+
+// EventSourceCounts gives the analyst a cross-source index before paging a busy
+// hash. Only the bounded list of source names and counts crosses the database.
+func (db *DB) EventSourceCounts(ctx context.Context, query Query) (map[string]int, error) {
+	query, err := normalizeQuery(query)
+	if err != nil || query.Status != "" {
+		return nil, ErrInvalid
+	}
+	where, args := db.conditions("event", query)
+	args = append(args, query.Limit)
+	rows, err := db.sql.QueryContext(ctx, db.bind("SELECT e.source, COUNT(*) FROM omamori_events e WHERE "+where+" GROUP BY e.source ORDER BY e.source LIMIT ?"), args...)
+	if err != nil {
+		return nil, dbError(ctx, err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var s string
+		var n int
+		if err := rows.Scan(&s, &n); err != nil {
+			return nil, dbError(ctx, err)
+		}
+		out[s] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, dbError(ctx, err)
+	}
+	return out, nil
 }

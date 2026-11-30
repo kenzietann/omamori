@@ -45,6 +45,21 @@ func (model Model) truncate(text string, reserved int) string {
 	return runewidth.Truncate(text, max(model.width-reserved, 1), "…")
 }
 
+// Keep the insertion point visible while editing a value wider than its row.
+func (model Model) editingLine(value string) string {
+	text := strings.ReplaceAll(safeText(value), "\n", "?") + "_"
+	if model.width > 0 {
+		room := model.width - runewidth.StringWidth(selectMarker)
+		if room < 2 {
+			return "_"
+		}
+		if extra := runewidth.StringWidth(text) - room; extra > 0 {
+			text = runewidth.TruncateLeft(text, extra+1, "…")
+		}
+	}
+	return selectMarker + text
+}
+
 func (model Model) footer(hints ...hint) string {
 	plain := make([]string, len(hints))
 	for index, current := range hints {
@@ -62,6 +77,32 @@ func (model Model) footer(hints ...hint) string {
 	}
 
 	return strings.Join(styled, "   ")
+}
+
+// Action footers keep the primary action and exit first. Optional hints are shown
+// only when the entire key and description fit on the same terminal row.
+func (model Model) actionFooter(wide, compact []hint) string {
+	hints, gap := wide, "   "
+	if model.width > 0 && model.width < 60 {
+		hints, gap = compact, "  "
+	}
+	var parts []string
+	used := 0
+	for _, h := range hints {
+		width := runewidth.StringWidth(h.key + ": " + h.description)
+		if len(parts) != 0 {
+			width += len(gap)
+		}
+		if model.width > 0 && used+width > model.width {
+			continue
+		}
+		parts = append(parts, styleAccent.Render(h.key)+styleDim.Render(": "+h.description))
+		used += width
+	}
+	if len(parts) == 0 {
+		return styleAccent.Render(model.truncate(hints[0].key, 0))
+	}
+	return strings.Join(parts, gap)
 }
 
 func (model Model) bodyLine(text string) string { return styleBody.Render(model.truncate(text, 0)) }
@@ -138,6 +179,9 @@ func (model Model) View() string {
 	if model.quitting {
 		return ""
 	}
+	if model.screen == reportScreen {
+		return model.reportView()
+	}
 	if model.screen == runScreen {
 		return model.runView()
 	}
@@ -159,6 +203,18 @@ func (model Model) View() string {
 		return model.consentView()
 	case stepSettings:
 		return model.settingsView()
+	case stepMonitor:
+		return model.monitorView()
+	case stepAIKey:
+		return model.aiKeyView()
+	case stepDefenderConnection:
+		return model.defenderConnectionView()
+	case stepEvidenceFolder:
+		return model.folderView()
+	case stepWatch:
+		return model.watchView()
+	case stepPreparing:
+		return model.preparationView()
 	case stepForm:
 		return model.formView()
 	}
@@ -180,36 +236,12 @@ func providerStatus(choice Choice) string {
 }
 
 func (model Model) targetLine(label string) string {
-	line := model.truncate(label+safeText(model.target), 0)
+	line := model.truncate(label+strings.ReplaceAll(safeText(model.target), "\n", "?"), 0)
 	if rest, isLonger := strings.CutPrefix(line, label); isLonger {
 		return styleDim.Render(label) + styleBody.Render(rest)
 	}
 
 	return styleDim.Render(line)
-}
-
-func (model Model) menuView() string {
-	width := 0
-	for _, item := range menuItems {
-		width = max(width, len([]rune(item.label)))
-	}
-	menu := make([]string, 0, len(menuItems))
-	for _, item := range menuItems {
-		label := item.label
-		if item.note != "" {
-			label += strings.Repeat(" ", width-len([]rune(item.label))) + "  " + item.note
-		}
-		menu = append(menu, label)
-	}
-
-	lead := append(model.headerLines(), "", model.targetLine("Target folder: "), "")
-	var trail []string
-	if model.notice != "" {
-		trail = []string{"", model.warnLine(model.notice)}
-	}
-
-	return model.page(lead, menu, model.cursor, trail,
-		model.footer(hint{"up/down", "move"}, hint{"enter", "choose"}, hint{"q", "quit"}))
 }
 
 func (model Model) providerView() string {
@@ -321,6 +353,10 @@ func (model Model) settingsView() string {
 	if key != "" {
 		lead = append(lead, model.bodyLine("API key:    "+safeText(key)))
 	}
+	if connector, ok := model.backend.(defenderSettings); ok {
+		source, _, _ := connector.DefenderConnection()
+		lead = append(lead, model.bodyLine("Defender credentials: "+source))
+	}
 	lead = append(lead, "")
 
 	var trail []string
@@ -384,7 +420,11 @@ func (model Model) consentLead() []string {
 	}
 
 	heading := "Please confirm before anything is sent"
-	if model.plan != nil && model.plan.Local {
+	if model.plan != nil && model.plan.ConfirmAction != "" {
+		heading = "Confirm " + model.plan.ConfirmAction
+	} else if model.plan != nil && model.plan.Download {
+		heading = "Download the CISA KEV catalog?"
+	} else if model.plan != nil && model.plan.Local {
 		heading = "Please confirm. This runs on this computer, and nothing is sent"
 	}
 
@@ -424,6 +464,12 @@ func (model Model) maxConsentScroll() int {
 }
 
 func (model Model) dryRunTitle() string {
+	if model.plan != nil && model.plan.ConfirmAction != "" {
+		return "Action details"
+	}
+	if model.plan != nil && model.plan.Download {
+		return "Download details"
+	}
 	if model.plan != nil && model.plan.Local {
 		return "Nothing has been done yet. This is what the run will do:"
 	}
@@ -444,19 +490,35 @@ func (model Model) consentView() string {
 		lines = append(lines, styleBody.Render(model.truncate(line.text, 0)))
 	}
 
-	hints := []hint{{"enter", "send and start"}, {"up/down", "scroll"}}
-	if model.plan != nil && model.plan.Local {
-		hints[0] = hint{"enter", "start"}
-	}
-	if model.plan != nil && model.plan.Summary != "" {
-		if model.consentFull {
-			hints = append(hints, hint{"d", "summary"})
-		} else {
-			hints = append(hints, hint{"d", "full request"})
+	action, short := hint{"enter", "send and start"}, hint{"↵", "send"}
+	if model.plan != nil {
+		switch {
+		case model.plan.ConfirmAction != "":
+			action, short = hint{"ctrl+y", model.plan.ConfirmAction}, hint{"ctrl+y", "confirm"}
+		case model.plan.Download:
+			action, short = hint{"enter", "download"}, hint{"↵", "download"}
+		case model.plan.Local:
+			action, short = hint{"enter", "start"}, hint{"↵", "start"}
 		}
 	}
-
-	return model.plainPage(lines, model.footer(append(hints, hint{"esc", "cancel"}, hint{"q", "quit"})...))
+	wide := []hint{action, {"esc", "cancel"}}
+	compact := []hint{short, {"esc", "cancel"}}
+	if model.plan.hasDetails() {
+		label, abbreviation := "full request", "details"
+		if model.plan.ConfirmAction != "" {
+			label = "full preview"
+		}
+		if model.consentFull {
+			label, abbreviation = "summary", "summary"
+		}
+		wide = append(wide, hint{"d", label})
+		compact = append(compact, hint{"d", abbreviation})
+	}
+	if start > 0 || end < len(body) {
+		wide = append(wide, hint{"up/down", "scroll"})
+		compact = append(compact, hint{"↑↓", "scroll"})
+	}
+	return model.plainPage(lines, model.actionFooter(append(wide, hint{"q", "quit"}), append(compact, hint{"q", "quit"})))
 }
 
 var spinnerFrames = []string{"✻", "✽", "✶", "✳"}
@@ -465,7 +527,7 @@ var spinnerFrames = []string{"✻", "✽", "✶", "✳"}
 // because the output above it is what matters, and it is not a chat.
 func (model Model) runView() string {
 	if !model.running {
-		return model.footer(hint{"enter", "back to the menu"}, hint{"q", "quit"})
+		return model.actionFooter([]hint{{"enter", "back to the menu"}, {"r", "read report"}, {"q", "quit"}}, []hint{{"r", "report"}, {"↵", "menu"}, {"q", "quit"}})
 	}
 
 	title, style := "Running: "+model.runningTitle(), styleAccent
@@ -478,9 +540,18 @@ func (model Model) runView() string {
 	mark := spinnerFrames[model.frame%len(spinnerFrames)]
 
 	// The line is cut once, as a whole, so that it never goes over the width.
-	const keys = "  (esc: cancel, q: quit)"
-	if !model.cancelling && !model.localRun {
-		title += "  " + model.progress.bar() + " " + strconv.Itoa(model.progress.percent()) + "%  " + model.progress.summary()
+	keys := "  (esc: cancel, q: quit)"
+	if model.task == TaskContainment {
+		keys = "  (esc: stop waiting, q: quit)"
+		if model.cancelling {
+			title = "Stopping the local wait"
+		}
+	}
+	if !model.cancelling && model.progress.download {
+		return model.accentLine(mark+" "+model.progress.transferText()) + "\n" + model.footer(hint{"esc", "cancel"}, hint{"q", "quit"})
+	}
+	if !model.cancelling && !model.localRun && (model.progress.maxRequests > 0 || model.progress.maxTokens > 0) {
+		title += "  Budget " + progressBar(model.progress.percent()) + " " + strconv.Itoa(model.progress.percent()) + "%  " + model.progress.summary()
 	}
 	line := model.truncate(mark+" "+title+keys, 0)
 	if first, found := strings.CutSuffix(line, keys); found {
@@ -491,7 +562,47 @@ func (model Model) runView() string {
 }
 
 func (model Model) formView() string {
-	lead := []string{model.oneLineHeader(), "", model.accentLine(model.menuLabel(model.task)), model.targetLine("Folder: "), ""}
+	lead := []string{model.oneLineHeader(), "", model.accentLine(model.menuLabel(model.task))}
+	if model.task == TaskHostAIConfig {
+		line := "Ollama runs on this host. Auto uses an installed local model."
+		p := model.formValue("aiWatchProvider")
+		if p != "" && p != "ollama" {
+			line = "Cloud mode sends recurring sanitized evidence after confirmation."
+		}
+		for _, part := range wrapLine(line, model.width) {
+			lead = append(lead, model.dimLine(part))
+		}
+		if strings.HasPrefix(model.formValue("aiWatchAction"), "hook-") {
+			text := "No notification hook configured."
+			if model.aiWebhookHost != "" {
+				text = "Current destination · " + model.aiWebhookHost
+			}
+			lead = append(lead, model.dimLine(text))
+		}
+		if model.aiWatchNotice != "" {
+			for _, part := range wrapLine(model.aiWatchNotice, model.width) {
+				lead = append(lead, model.bodyLine(part))
+			}
+		}
+	} else if hostTask(model.task) {
+		line := "First visit? Choose Set up native collection."
+		switch model.formValue("hostAction") {
+		case "setup":
+			line = "Install host collection with local AI monitoring."
+		case "events", "alerts":
+			line = "Read recent observations from the local host store."
+		case "review":
+			line = "Review recent host alerts and their linked evidence."
+		case "retention":
+			line = "Manage the 4 GiB store, preview cleanup and see how many repeats were grouped."
+		case "stop", "start", "uninstall":
+			line = "Review the service and scope before applying changes."
+		}
+		lead = append(lead, model.dimLine(line))
+	} else if model.target != "" && (needsFolder(model.task) || model.task == TaskPatch || model.task == TaskRuleDraft && model.formValue("ruleSource") == "folder") {
+		lead = append(lead, model.targetLine("Folder: "))
+	}
+	lead = append(lead, "")
 	for _, line := range formIntro[model.task] {
 		lead = append(lead, model.dimLine(line))
 	}
@@ -502,7 +613,7 @@ func (model Model) formView() string {
 	if model.setupError != "" {
 		trail = []string{model.warnLine(model.setupError)}
 	}
-	fields := forms[model.task]
+	fields := model.formFields()
 	first, last := visibleRange(model.formCursor, len(fields), max(model.room(len(lead)+len(trail)+2)/3, 1))
 	lines := append([]string{}, lead...)
 	for index := first; index < last; index++ {
@@ -518,18 +629,67 @@ func (model Model) formView() string {
 			}
 			text = "‹ " + label + " ›"
 		}
-		if index == model.formCursor {
+		focused := index == model.formCursor
+		if focused {
 			marker, style = selectMarker, styleSelected
-			if len(field.choices) == 0 {
-				text += "_"
+		}
+		if len(field.choices) == 0 {
+			if text == "" {
+				text = emptyInput(field, focused)
+				if !focused {
+					style = styleDim
+				}
 			}
 		}
-		lines = append(lines, model.bodyLine(field.label), style.Render(model.truncate(marker+text, 0)), "")
+		line := model.truncate(marker+text, 0)
+		if focused && len(field.choices) == 0 && model.fieldValue(field) != "" {
+			line = model.editingLine(model.fieldValue(field))
+		}
+		lines = append(lines, model.bodyLine(field.label), style.Render(line), "")
 	}
 	if first > 0 || last < len(fields) {
-		lines = append(lines, model.dimLine("More fields above or below: use up and down."))
+		lines[len(lines)-1] = model.dimLine("More fields above or below · " + strconv.Itoa(model.formCursor+1) + "/" + strconv.Itoa(len(fields)))
 	}
 	lines = append(lines, trail...)
 
-	return model.plainPage(lines, model.footer(hint{"tab/up/down", "field"}, hint{"left/right", "change a choice"}, hint{"enter", "go on"}, hint{"esc", "back"}, hint{"ctrl+c", "quit"}))
+	if model.width > 0 && model.width < 60 {
+		keys := []hint{{"tab", "field"}, {"↵", "review"}, {"esc", "back"}}
+		if len(fields[model.formCursor].choices) != 0 {
+			keys = append([]hint{{"←→", "set"}}, keys...)
+		}
+		return model.plainPage(lines, model.footer(keys...))
+	}
+	keys := []hint{{"tab", "field"}, {"enter", "review"}, {"esc", "back"}}
+	if len(fields[model.formCursor].choices) != 0 {
+		keys = append([]hint{{"←/→", "change"}}, keys...)
+	}
+	return model.plainPage(lines, model.footer(append(keys, hint{"ctrl+c", "quit"})...))
+}
+
+func emptyInput(field formField, focused bool) string {
+	placeholder := ""
+	switch field.key {
+	case "sensorFile":
+		placeholder = "e.g. eve.jsonl"
+	case "exportFile":
+		placeholder = "e.g. reports/scan.json"
+	case "hostRetentionAge":
+		placeholder = "default 30d"
+	}
+	if focused {
+		if placeholder != "" {
+			return "_ Type here · " + placeholder
+		}
+		if field.required == "" {
+			return "_ Type here (optional)"
+		}
+		return "_ Type here"
+	}
+	if placeholder != "" {
+		return placeholder
+	}
+	if field.required != "" {
+		return "Required"
+	}
+	return "—"
 }

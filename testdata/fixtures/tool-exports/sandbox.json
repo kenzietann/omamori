@@ -1,0 +1,47 @@
+{
+  "info": {
+    "id": 42,
+    "version": "2.0",
+    "category": "file",
+    "started": "2026-11-18 09:00:00",
+    "ended": "2026-11-18 09:02:00",
+    "duration": 120
+  },
+  "target": {
+    "category": "file",
+    "file": {
+      "sha256": "e8dfffed5679f33a33d46b324ce72d74a9ac141eb7b8ca3d0835f6793676da53",
+      "name": "fixture.exe",
+      "size": 128
+    }
+  },
+  "behavior": {
+    "processes": [
+      {
+        "process_id": 400,
+        "parent_id": 200,
+        "process_name": "fixture.exe",
+        "calls": []
+      }
+    ]
+  },
+  "signatures": [
+    {
+      "name": "fixture_activity",
+      "description": "Synthetic behavior for the investigation walkthrough.",
+      "severity": 1
+    }
+  ],
+  "network": {
+    "domains": [
+      {
+        "domain": "probe.example.test",
+        "ip": "198.51.100.24"
+      }
+    ],
+    "hosts": [
+      "198.51.100.24"
+    ],
+    "dns": []
+  }
+}

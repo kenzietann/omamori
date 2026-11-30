@@ -1,0 +1,1 @@
+{"timestamp": "2026-11-18T09:00:00.000000+0000", "event_type": "alert", "flow_id": 101, "src_ip": "192.0.2.10", "dest_ip": "198.51.100.24", "proto": "TCP", "alert": {"severity": 2, "signature_id": 1001, "signature": "Synthetic sensor observation", "action": "allowed"}}

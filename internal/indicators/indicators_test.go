@@ -44,6 +44,7 @@ func TestEventsThatNameAnIndicator(t *testing.T) {
 		{"address inside a URL", map[string]string{"url": "/redirect?to=http://203.0.113.80:8080/x"}, "203.0.113.80", TypeIP, "url"},
 		{"the domain itself", map[string]string{"dns_query": "bad.example.test"}, "bad.example.test", TypeDomain, "dns_query"},
 		{"a name under the domain", map[string]string{"tls_sni": "CDN.a.Bad.Example.Test"}, "bad.example.test", TypeDomain, "tls_sni"},
+		{"a domain in an HTTP authority with a port", map[string]string{"http_host": "BAD.Example.Test:8443"}, "bad.example.test", TypeDomain, "http_host"},
 		{"domain inside a command", map[string]string{"command": "wget -qO- https://dl.bad.example.test/i.sh"}, "bad.example.test", TypeDomain, "command"},
 		{"file hash", map[string]string{"sha256": strings.ToUpper(hash)}, hash, TypeSHA256, "sha256"},
 	}
@@ -65,6 +66,8 @@ func TestEventsThatDoNotNameAnIndicator(t *testing.T) {
 		"the address as the end of eight numbers":  {"command": "echo 9.9.9.9.203.0.113.80"},
 		"the address as the end of five numbers":   {"command": "echo 1.203.0.113.80"},
 		"the address as the start of five numbers": {"url": "/v/203.0.113.80.1/x"},
+		"the address inside a DNS name":            {"url": "https://203.0.113.80.other.example/"},
+		"the address at the end of a DNS name":     {"url": "https://port.203.0.113.80/"},
 		"a longer name that ends like the domain":  {"dns_query": "notbad.example.test"},
 		"the parent of the domain":                 {"dns_query": "example.test"},
 		"the domain as the start of another":       {"http_host": "bad.example.test.evil.example"},

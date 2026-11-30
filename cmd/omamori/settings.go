@@ -113,9 +113,22 @@ func (parsed *settings) chooseOutput(homeDirectory func() (string, error)) error
 }
 
 func parseSettings(args []string, lookupEnv func(string) string, homeDirectory func() (string, error)) (settings, error) {
+	return parseTargetSettings(args, lookupEnv, homeDirectory, false)
+}
+func parseUISettings(args []string, lookupEnv func(string) string, homeDirectory func() (string, error)) (settings, error) {
+	return parseTargetSettings(args, lookupEnv, homeDirectory, true)
+}
+func parseTargetSettings(args []string, lookupEnv func(string) string, homeDirectory func() (string, error), optional bool) (settings, error) {
 	parsed, positional, err := parseFlags("omamori", args, lookupEnv, errUsage)
 	if err != nil {
 		return settings{}, err
+	}
+	if optional && len(positional) == 0 {
+		parsed.log = taskrun.DefaultLog
+		if err := parsed.chooseOutput(homeDirectory); err != nil {
+			return settings{}, err
+		}
+		return parsed, nil
 	}
 	if len(positional) != 1 {
 		return settings{}, errUsage

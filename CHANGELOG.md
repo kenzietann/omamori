@@ -4,6 +4,23 @@ All notable changes to Omamori. The format follows [Keep a Changelog](https://ke
 versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version can change commands,
 flags and file formats.
 
+## [Unreleased]
+
+- Add **Storage & retention** to Host SIEM. Preview and enable automatic cleanup under the existing 4 GiB cap, group two recurring macOS diagnostics and track searchable events and space reclaimed. Automatic cleanup preserves alerts and their linked evidence.
+
+- Group repeated native telemetry locally, audit quiet streams periodically and share a daily input/output token allowance across automatic native, sensor and explicitly queued investigation reviews. The AI monitor shows actual usage and conservative reservations when a provider omits its counters.
+
+- Make continuous AI monitoring standard for the native host service. Review bounded telemetry windows on loopback Ollama, validate model citations before raising hypotheses, and receive case-linkable findings in the live inbox, desktop or explicitly configured notification webhook. Cloud monitoring requires a standing provider-specific grant.
+
+- Install Omamori as a native host SIEM. Linux systemd and macOS launchd supervise collection. Login or boot scope, durable collection checkpoints and continuous host-rule evaluation work independently of the TUI.
+- Open the terminal without an evidence folder. Host SIEM leads four sorted workspaces, with merged detection/AI review, forensic and hunt workflows and global action search.
+- Review stored native alerts with AI, draft detection rules using local evidence and explicitly activate validated rules for future observations. Profile digests, collection gaps, service health and evidence retention are visible to the operator.
+
+- Follow Suricata or Wazuh JSONL in the TUI, save hunt hypotheses and rerun them over current evidence.
+- Track package remediation ownership and deadlines, verify later Trivy inventories and review missing coverage.
+- Isolate or release an onboarded Microsoft Defender device from an incident case and track its receipt.
+- Import STIX 2.1 indicators, MISP events and CAPE/Cuckoo behavior reports. Investigate shared SHA-256 values across evidence.
+
 ## [0.4.0] - 2026-11-30
 
 `omamori watch` checks logs again and again and sends each new alert once. The web rules read decoded

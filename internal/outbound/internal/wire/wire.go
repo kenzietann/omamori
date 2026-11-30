@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -56,15 +57,63 @@ type Tool struct {
 }
 
 type Request struct {
-	System   string
-	Messages []Message
-	Tools    []Tool
+	SingleAttempt   bool
+	MaxOutputTokens int
+	System          string
+	Messages        []Message
+	Tools           []Tool
 }
+
+// OutputLimit prevents an operation from raising the provider's default cap.
+func (r Request) OutputLimit(fallback int) (int, error) {
+	if r.MaxOutputTokens == 0 {
+		return fallback, nil
+	}
+	if r.MaxOutputTokens < 1 || r.MaxOutputTokens > fallback {
+		return 0, ErrBadRequest
+	}
+	return r.MaxOutputTokens, nil
+}
+
+type TokenUsage struct {
+	Input  int  `json:"input"`
+	Output int  `json:"output"`
+	Known  bool `json:"known"`
+}
+
+func Measured(input, output *int64, extraInput ...int64) TokenUsage {
+	// Partial usage is still valuable to foreground sessions. An incomplete
+	// pair cannot release a background reservation.
+	complete := input != nil && output != nil
+	var zero int64
+	if input == nil {
+		input = &zero
+	}
+	if output == nil {
+		output = &zero
+	}
+	if *input < 0 || *output < 0 || *input > math.MaxInt64-*output {
+		return TokenUsage{}
+	}
+	n := *input
+	for _, v := range extraInput {
+		if v < 0 || n > math.MaxInt64-*output-v {
+			return TokenUsage{}
+		}
+		n += v
+	}
+	if n+*output > int64(math.MaxInt) {
+		return TokenUsage{}
+	}
+	return TokenUsage{Input: int(n), Output: int(*output), Known: complete}
+}
+func (u TokenUsage) Total() int { return u.Input + u.Output }
 
 type Response struct {
 	Text       string
 	ToolCalls  []ToolCall
 	TokensUsed int
+	Usage      TokenUsage
 }
 
 // StatusError turns an HTTP status into an error kind. It never holds the server's text.

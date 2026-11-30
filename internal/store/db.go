@@ -13,8 +13,10 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
+
+const schemaVersion = 6
 
 type DB struct {
 	sql    *sql.DB
@@ -62,7 +64,7 @@ func Open(ctx context.Context, config Config) (*DB, error) {
 		connection.SetConnMaxLifetime(5 * time.Minute)
 	}
 	db := &DB{sql: connection, driver: driver}
-	if err := connection.PingContext(ctx); err != nil {
+	if err := pingStore(ctx, connection, driver); err != nil {
 		connection.Close()
 		return nil, dbError(ctx, err)
 	}
@@ -71,6 +73,32 @@ func Open(ctx context.Context, config Config) (*DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// Two fresh SQLite connections can race while the driver switches to WAL. That
+// PRAGMA can return SQLITE_BUSY immediately even with busy_timeout configured.
+func pingStore(ctx context.Context, connection *sql.DB, driver string) error {
+	if driver != "sqlite" {
+		return connection.PingContext(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		err := connection.PingContext(ctx)
+		var problem *sqlite.Error
+		if !errors.As(err, &problem) {
+			return err
+		}
+		const sqliteBusy, sqliteLocked = 5, 6
+		if code := problem.Code() & 0xff; code != sqliteBusy && code != sqliteLocked {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 func sqliteDSN(path string) (string, error) {
@@ -192,14 +220,26 @@ func (db *DB) migrate(ctx context.Context) error {
 		defer transaction.Rollback()
 		target = transaction
 	}
+	// A watcher and its first hunt can open a new PostgreSQL store together.
+	// Serialize migration before creating the version table. The two advisory
+	// keys are the Omamori namespace ("OMAM") and its schema lock.
+	if db.driver == "postgres" {
+		if _, err := target.ExecContext(ctx, "SELECT pg_advisory_xact_lock(1330463053, 1)"); err != nil {
+			return dbError(ctx, err)
+		}
+	}
 	if _, err := target.ExecContext(ctx, create(`CREATE TABLE IF NOT EXISTS omamori_schema (version INTEGER PRIMARY KEY, applied_ns BIGINT NOT NULL)`)); err != nil {
 		return dbError(ctx, err)
+	}
+	versionInsert := "INSERT INTO omamori_schema(version,applied_ns) VALUES(?,?)"
+	if db.driver == "mariadb" {
+		versionInsert += " ON DUPLICATE KEY UPDATE version=VALUES(version)"
 	}
 	var version int
 	if err := target.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM omamori_schema`).Scan(&version); err != nil {
 		return dbError(ctx, err)
 	}
-	if version > 1 || version < 0 {
+	if version > schemaVersion || version < 0 {
 		return ErrVersion
 	}
 	if version == 0 {
@@ -208,7 +248,85 @@ func (db *DB) migrate(ctx context.Context) error {
 				return dbError(ctx, err)
 			}
 		}
-		if _, err := target.ExecContext(ctx, db.bind(`INSERT INTO omamori_schema(version,applied_ns) VALUES(?,?)`), 1, time.Now().UTC().UnixNano()); err != nil {
+		if _, err := target.ExecContext(ctx, db.bind(versionInsert), 1, time.Now().UTC().UnixNano()); err != nil {
+			return dbError(ctx, err)
+		}
+	}
+	if version < 2 {
+		additions := []string{
+			huntsSchema, containmentSchema,
+			"CREATE TABLE IF NOT EXISTS omamori_watch_cursors (source_id VARCHAR(64) PRIMARY KEY, version BIGINT NOT NULL, document $TEXT NOT NULL)",
+			"CREATE TABLE IF NOT EXISTS omamori_watch_seen (source_id VARCHAR(64) NOT NULL, record_hash VARCHAR(64) NOT NULL, PRIMARY KEY(source_id,record_hash), FOREIGN KEY(source_id) REFERENCES omamori_watch_cursors(source_id))",
+		}
+		for _, statement := range additions {
+			if _, err := target.ExecContext(ctx, create(statement)); err != nil {
+				return dbError(ctx, err)
+			}
+		}
+		if _, err := target.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS omamori_containment_case ON omamori_containment(case_id,created_ns)"); err != nil {
+			return dbError(ctx, err)
+		}
+		if _, err := target.ExecContext(ctx, db.bind(versionInsert), 2, time.Now().UTC().UnixNano()); err != nil {
+			return dbError(ctx, err)
+		}
+	}
+	if version < 3 {
+		for _, ddl := range []string{
+			create("CREATE TABLE IF NOT EXISTS omamori_host_state (run_id VARCHAR(80) PRIMARY KEY, version BIGINT NOT NULL, document $TEXT NOT NULL, FOREIGN KEY(run_id) REFERENCES omamori_runs(id))"),
+			create("CREATE TABLE IF NOT EXISTS omamori_host_candidates (run_id VARCHAR(80) NOT NULL,event_id VARCHAR(80) NOT NULL,moment BIGINT NOT NULL,ordinal BIGINT NOT NULL,PRIMARY KEY(run_id,event_id),FOREIGN KEY(run_id,event_id) REFERENCES omamori_events(run_id,event_id))"),
+			"CREATE INDEX IF NOT EXISTS omamori_host_candidates_time ON omamori_host_candidates(run_id,moment,ordinal)",
+			"CREATE INDEX IF NOT EXISTS omamori_alert_events_reverse ON omamori_alert_events(run_id,event_id,alert_id)",
+			"CREATE INDEX IF NOT EXISTS omamori_case_alerts_by_alert ON omamori_case_alerts(run_id,alert_id)",
+		} {
+			if _, err := target.ExecContext(ctx, ddl); err != nil {
+				return dbError(ctx, err)
+			}
+		}
+		if _, err := target.ExecContext(ctx, db.bind(versionInsert), 3, time.Now().UTC().UnixNano()); err != nil {
+			return dbError(ctx, err)
+		}
+	}
+	if version < 4 {
+		for _, ddl := range []string{
+			create("CREATE TABLE IF NOT EXISTS omamori_ai_queue (run_id VARCHAR(80) NOT NULL, ordinal BIGINT NOT NULL, event_id VARCHAR(80) NOT NULL, observed_ns BIGINT NOT NULL, PRIMARY KEY(run_id,ordinal), FOREIGN KEY(run_id,event_id) REFERENCES omamori_events(run_id,event_id) ON DELETE CASCADE)"),
+			create("CREATE TABLE IF NOT EXISTS omamori_ai_state (run_id VARCHAR(80) PRIMARY KEY, position BIGINT NOT NULL, document $TEXT NOT NULL, FOREIGN KEY(run_id) REFERENCES omamori_runs(id))"),
+			create("CREATE TABLE IF NOT EXISTS omamori_ai_inbox (run_id VARCHAR(80) NOT NULL, alert_id VARCHAR(80) NOT NULL, origin VARCHAR(8) NOT NULL, provider VARCHAR(40) NOT NULL, model $TEXT NOT NULL, reason $TEXT NOT NULL, fingerprint VARCHAR(64) NOT NULL, created_ns BIGINT NOT NULL, acknowledged_ns BIGINT NOT NULL, delivery VARCHAR(128) NOT NULL, PRIMARY KEY(run_id,alert_id), FOREIGN KEY(run_id,alert_id) REFERENCES omamori_alerts(run_id,alert_id) ON DELETE CASCADE)"),
+			"CREATE INDEX IF NOT EXISTS omamori_ai_queue_event ON omamori_ai_queue(run_id,event_id)",
+			"CREATE INDEX IF NOT EXISTS omamori_ai_inbox_time ON omamori_ai_inbox(run_id,created_ns,alert_id)",
+			"CREATE INDEX IF NOT EXISTS omamori_ai_delivery ON omamori_ai_inbox(run_id,delivery,created_ns)",
+			"CREATE INDEX IF NOT EXISTS omamori_ai_repeat ON omamori_ai_inbox(run_id,fingerprint,created_ns)",
+		} {
+			if _, err := target.ExecContext(ctx, ddl); err != nil {
+				return dbError(ctx, err)
+			}
+		}
+		if _, err := target.ExecContext(ctx, db.bind(versionInsert), 4, time.Now().UTC().UnixNano()); err != nil {
+			return dbError(ctx, err)
+		}
+	}
+	if version < 5 {
+		statements := []string{create(aiSpendDDL), "CREATE INDEX IF NOT EXISTS omamori_ai_spend_day ON omamori_ai_spend(day_key,status)"}
+		if db.driver == "sqlite" {
+			statements = append(statements, workflowSchemas(create)...)
+		}
+		for _, ddl := range statements {
+			if _, err := target.ExecContext(ctx, ddl); err != nil {
+				return dbError(ctx, err)
+			}
+		}
+		if _, err := target.ExecContext(ctx, db.bind(versionInsert), 5, time.Now().UTC().UnixNano()); err != nil {
+			return dbError(ctx, err)
+		}
+	}
+	if version < 6 {
+		if db.driver == "sqlite" {
+			for _, ddl := range hostRetentionSchema {
+				if _, err := target.ExecContext(ctx, ddl); err != nil {
+					return dbError(ctx, err)
+				}
+			}
+		}
+		if _, err := target.ExecContext(ctx, db.bind(versionInsert), 6, time.Now().UTC().UnixNano()); err != nil {
 			return dbError(ctx, err)
 		}
 	}

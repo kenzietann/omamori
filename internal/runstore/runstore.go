@@ -126,9 +126,7 @@ func Build(outcome detect.Outcome, analysis *Analysis) (store.RunInput, error) {
 			return store.RunInput{}, ErrOutcome
 		}
 		identities[key] = append(identities[key], id)
-		input.Events = append(input.Events, store.Event{ID: id, Time: original.Time.UTC(),
-			Source: builder.text(original.Source, 100), Ref: builder.text(original.Ref, maxReferenceRunes),
-			Fields: builder.fields(original.Fields)})
+		input.Events = append(input.Events, builder.eventRecord(id, original))
 	}
 	coverage.EventsStored = len(input.Events)
 
@@ -249,4 +247,14 @@ func occurrenceLinks(events []event.Event, identities map[[32]byte][]string) ([]
 		links = append(links, id)
 	}
 	return links, nil
+}
+
+// SensorEvent applies the normal detector storage redaction to one streamed record.
+func SensorEvent(id string, original event.Event) store.Event {
+	return (&cleaner{}).eventRecord(id, original)
+}
+
+func (builder *cleaner) eventRecord(id string, original event.Event) store.Event {
+	return store.Event{ID: id, Time: original.Time.UTC(), Source: builder.text(original.Source, 100),
+		Ref: builder.text(original.Ref, maxReferenceRunes), Fields: builder.fields(original.Fields)}
 }

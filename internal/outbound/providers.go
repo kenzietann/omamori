@@ -145,19 +145,20 @@ func newWith(id, apiKey, model, baseURL, reasoning string) (Provider, error) {
 			return nil, ErrInvalidSetup
 		}
 
-		return &wireProvider{name: chosen.name, send: client.Send}, nil
+		return &wireProvider{name: chosen.name, send: client.Send, size: client.RequestBytes}, nil
 	default:
 		client, err := openaicompat.New(openaicompat.Config{BaseURL: baseURL, APIKey: apiKey, Model: model, MaxTokensField: chosen.maxTokensField, ReasoningFallback: chosen.reasoningFallback, Reasoning: reasoning})
 		if err != nil {
 			return nil, ErrInvalidSetup
 		}
 
-		return &wireProvider{name: chosen.name, send: client.Send}, nil
+		return &wireProvider{name: chosen.name, send: client.Send, size: client.RequestBytes}, nil
 	}
 }
 
 type wireProvider struct {
 	name string
+	size func(wire.Request) (int, error)
 	send func(ctx context.Context, request wire.Request) (wire.Response, error)
 }
 
@@ -166,13 +167,26 @@ func (provider *wireProvider) GoString() string { return provider.String() }
 
 func (provider *wireProvider) Name() string { return provider.name }
 
-func (provider *wireProvider) Send(ctx context.Context, safe SafeRequest) (Response, error) {
-	response, err := provider.send(ctx, toWireRequest(safe.Request()))
+func (provider *wireProvider) NativeRequestCost(safe SafeRequest) (RequestCost, error) {
+	if provider.size == nil {
+		return RequestCost{}, ErrUnmetered
+	}
+	r := safe.Request()
+	n, err := provider.size(toWireRequest(r))
 	if err != nil {
-		return Response{}, fromWireError(err)
+		return RequestCost{}, fromWireError(err)
+	}
+	return WireCost(n, len(r.Messages), r.MaxOutputTokens)
+}
+func (provider *wireProvider) Send(ctx context.Context, safe SafeRequest) (Response, error) {
+	request := toWireRequest(safe.Request())
+	request.SingleAttempt = safe.singleAttempt
+	response, err := provider.send(ctx, request)
+	if err != nil {
+		return Response{Usage: response.Usage, TokensUsed: response.TokensUsed}, fromWireError(err)
 	}
 
-	converted := Response{Text: response.Text, TokensUsed: response.TokensUsed}
+	converted := Response{Text: response.Text, TokensUsed: response.TokensUsed, Usage: response.Usage}
 	for _, call := range response.ToolCalls {
 		converted.ToolCalls = append(converted.ToolCalls, ToolCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments})
 	}
@@ -219,7 +233,7 @@ func fromWireError(err error) error {
 }
 
 func toWireRequest(request Request) wire.Request {
-	converted := wire.Request{System: request.System}
+	converted := wire.Request{System: request.System, MaxOutputTokens: request.MaxOutputTokens}
 
 	for _, message := range request.Messages {
 		convertedMessage := wire.Message{Role: message.Role, Text: message.Text, ToolCallID: message.ToolCallID}
@@ -238,4 +252,15 @@ func toWireRequest(request Request) wire.Request {
 	}
 
 	return converted
+}
+
+// Destination is the built-in endpoint shown when authorizing continuous
+// reviews. It comes from the very same descriptor used to construct the client.
+func Destination(id string) string {
+	for _, d := range descriptors {
+		if d.id == id {
+			return d.baseURL
+		}
+	}
+	return ""
 }

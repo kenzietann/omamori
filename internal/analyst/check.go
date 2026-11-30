@@ -1,16 +1,14 @@
 package analyst
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/kenzietann/omamori/internal/strictjson"
 )
 
 const maxResponseBytes = 128 << 10
@@ -138,68 +136,11 @@ func Check(snapshot Snapshot, text string) Result {
 }
 
 func parseResponse(text string) (Response, error) {
-	if len(text) == 0 || len(text) > maxResponseBytes || !utf8.ValidString(text) {
-		return Response{}, errors.New("invalid response")
-	}
-	data := []byte(text)
-	if err := uniqueKeys(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
-		return Response{}, err
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
 	var response Response
-	if err := decoder.Decode(&response); err != nil || response.Claims == nil || len(response.Claims) > MaxClaims {
+	if strictjson.Decode([]byte(text), maxResponseBytes, wireFields, &response) != nil || response.Claims == nil || len(response.Claims) > MaxClaims {
 		return Response{}, errors.New("invalid claims")
 	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return Response{}, errors.New("trailing content")
-	}
 	return response, nil
-}
-
-// encoding/json otherwise silently accepts duplicate object keys. An ambiguous schema is not a claim.
-func uniqueKeys(decoder *json.Decoder, depth int) error {
-	if depth > 12 {
-		return errors.New("too deeply nested")
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	delimiter, container := token.(json.Delim)
-	if !container {
-		return nil
-	}
-	switch delimiter {
-	case '{':
-		seen := map[string]bool{}
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			key, ok := keyToken.(string)
-			// Struct decoding is case-insensitive; the wire schema is deliberately exact.
-			if !ok || !wireFields[key] || seen[key] {
-				return errors.New("duplicate key")
-			}
-			seen[key] = true
-			if err := uniqueKeys(decoder, depth+1); err != nil {
-				return err
-			}
-		}
-	case '[':
-		for decoder.More() {
-			if err := uniqueKeys(decoder, depth+1); err != nil {
-				return err
-			}
-		}
-	default:
-		return errors.New("unexpected delimiter")
-	}
-	_, err = decoder.Token()
-	return err
 }
 
 func AlertSummary(id, title string, count int) string {

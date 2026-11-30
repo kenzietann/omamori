@@ -10,6 +10,9 @@ import (
 )
 
 func (db *DB) SaveRun(ctx context.Context, input RunInput) (Run, error) {
+	if input.Mode == HostMode || input.Mode == WorkflowMode || strings.HasPrefix(input.ID, "workflow_") || strings.HasPrefix(input.ID, "host_") {
+		return Run{}, ErrInvalid
+	}
 	if err := ctx.Err(); err != nil {
 		return Run{}, err
 	}
@@ -30,8 +33,7 @@ func (db *DB) SaveRun(ctx context.Context, input RunInput) (Run, error) {
 		return Run{}, dbError(ctx, err)
 	}
 	defer tx.Rollback()
-	result := Run{ID: input.ID, Digest: digest, Made: input.Made, Mode: input.Mode, Label: input.Label, EventCount: len(input.Events), AlertCount: len(input.Alerts), Analysis: input.Analysis, Coverage: input.Coverage}
-	_, err = tx.ExecContext(ctx, db.bind(`INSERT INTO omamori_runs(id,digest,made_ns,mode,label,search_text,event_count,alert_count,analysis,coverage) VALUES(?,?,?,?,?,?,?,?,?,?)`), result.ID, result.Digest, result.Made.UnixNano(), result.Mode, result.Label, strings.ToLower(result.Label+"\n"+result.Mode), result.EventCount, result.AlertCount, string(result.Analysis), string(result.Coverage))
+	result, err := db.insertRun(ctx, tx, input, digest)
 	if err != nil {
 		tx.Rollback()
 		if old, readErr := db.GetRun(ctx, input.ID); readErr == nil {
@@ -40,8 +42,39 @@ func (db *DB) SaveRun(ctx context.Context, input RunInput) (Run, error) {
 			}
 			return Run{}, ErrConflict
 		}
+		return Run{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Run{}, dbError(ctx, err)
 	}
+	return result, nil
+}
+
+func (db *DB) insertRun(ctx context.Context, tx *sql.Tx, input RunInput, digest string) (Run, error) {
+	result := Run{ID: input.ID, Digest: digest, Made: input.Made, Mode: input.Mode, Label: input.Label, EventCount: len(input.Events), AlertCount: len(input.Alerts), Analysis: input.Analysis, Coverage: input.Coverage}
+	_, err := tx.ExecContext(ctx, db.bind(`INSERT INTO omamori_runs(id,digest,made_ns,mode,label,search_text,event_count,alert_count,analysis,coverage) VALUES(?,?,?,?,?,?,?,?,?,?)`), result.ID, result.Digest, result.Made.UnixNano(), result.Mode, result.Label, strings.ToLower(result.Label+"\n"+result.Mode), result.EventCount, result.AlertCount, string(result.Analysis), string(result.Coverage))
+	if err != nil {
+		return Run{}, dbError(ctx, err)
+	}
+	if db.driver == "sqlite" {
+		switch input.Mode {
+		case "sensor-watch", "detect", "patch-review", "tool-review":
+			// The receipt is issued once in the insertion transaction. A retry of
+			// an immutable run cannot reset its age or establish new cloud consent.
+			_, err = tx.ExecContext(ctx, "INSERT INTO omamori_workflow_sources(run_id,stored_ns) VALUES(?,?)", input.ID, time.Now().UTC().UnixNano())
+			if err != nil {
+				return Run{}, dbError(ctx, err)
+			}
+		}
+	}
+	if err := db.insertRecords(ctx, tx, input.ID, input.Events, input.Alerts); err != nil {
+		return Run{}, err
+	}
+	return result, nil
+}
+
+// Both immutable runs and the native host stream use the same document and field indexes.
+func (db *DB) insertRecords(ctx context.Context, tx *sql.Tx, runID string, events []Event, alerts []Alert) error {
 	statements := map[string]*sql.Stmt{}
 	defer func() {
 		for _, statement := range statements {
@@ -61,39 +94,36 @@ func (db *DB) SaveRun(ctx context.Context, input RunInput) (Run, error) {
 		_, err := statement.ExecContext(ctx, args...)
 		return err
 	}
-	for _, current := range input.Events {
-		current.RunID = input.ID
+	for _, current := range events {
+		current.RunID = runID
 		document, _ := json.Marshal(current)
-		if err := exec(`INSERT INTO omamori_events(run_id,event_id,event_time,source,document,search_text) VALUES(?,?,?,?,?,?)`, input.ID, current.ID, current.Time.UnixNano(), current.Source, string(document), strings.ToLower(current.Source+"\n"+current.Ref+"\n"+fieldText(current.Fields))); err != nil {
-			return Run{}, dbError(ctx, err)
+		if err := exec(`INSERT INTO omamori_events(run_id,event_id,event_time,source,document,search_text) VALUES(?,?,?,?,?,?)`, runID, current.ID, current.Time.UnixNano(), current.Source, string(document), strings.ToLower(current.Source+"\n"+current.Ref+"\n"+fieldText(current.Fields))); err != nil {
+			return dbError(ctx, err)
 		}
 		for name, value := range current.Fields {
-			if err := exec(`INSERT INTO omamori_event_fields(run_id,event_id,field_name,field_value,value_hash) VALUES(?,?,?,?,?)`, input.ID, current.ID, name, value, hash(value)); err != nil {
-				return Run{}, dbError(ctx, err)
+			if err := exec(`INSERT INTO omamori_event_fields(run_id,event_id,field_name,field_value,value_hash) VALUES(?,?,?,?,?)`, runID, current.ID, name, value, hash(value)); err != nil {
+				return dbError(ctx, err)
 			}
 		}
 	}
-	for _, current := range input.Alerts {
-		current.RunID = input.ID
+	for _, current := range alerts {
+		current.RunID = runID
 		document, _ := json.Marshal(current)
-		if err := exec(`INSERT INTO omamori_alerts(run_id,alert_id,alert_time,rule_name,level,document,search_text) VALUES(?,?,?,?,?,?,?)`, input.ID, current.ID, current.Time.UnixNano(), current.Rule, current.Level, string(document), strings.ToLower(current.Rule+"\n"+current.Title+"\n"+current.Level+"\n"+fieldText(current.Group))); err != nil {
-			return Run{}, dbError(ctx, err)
+		if err := exec(`INSERT INTO omamori_alerts(run_id,alert_id,alert_time,rule_name,level,document,search_text) VALUES(?,?,?,?,?,?,?)`, runID, current.ID, current.Time.UnixNano(), current.Rule, current.Level, string(document), strings.ToLower(current.Rule+"\n"+current.Title+"\n"+current.Level+"\n"+fieldText(current.Group))); err != nil {
+			return dbError(ctx, err)
 		}
 		for name, value := range current.Group {
-			if err := exec(`INSERT INTO omamori_alert_fields(run_id,alert_id,field_name,field_value,value_hash) VALUES(?,?,?,?,?)`, input.ID, current.ID, name, value, hash(value)); err != nil {
-				return Run{}, dbError(ctx, err)
+			if err := exec(`INSERT INTO omamori_alert_fields(run_id,alert_id,field_name,field_value,value_hash) VALUES(?,?,?,?,?)`, runID, current.ID, name, value, hash(value)); err != nil {
+				return dbError(ctx, err)
 			}
 		}
 		for _, eventID := range current.EventIDs {
-			if err := exec(`INSERT INTO omamori_alert_events(run_id,alert_id,event_id) VALUES(?,?,?)`, input.ID, current.ID, eventID); err != nil {
-				return Run{}, dbError(ctx, err)
+			if err := exec(`INSERT INTO omamori_alert_events(run_id,alert_id,event_id) VALUES(?,?,?)`, runID, current.ID, eventID); err != nil {
+				return dbError(ctx, err)
 			}
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return Run{}, dbError(ctx, err)
-	}
-	return result, nil
+	return nil
 }
 
 type scanner interface{ Scan(...any) error }

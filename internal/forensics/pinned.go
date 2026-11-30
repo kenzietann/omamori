@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kenzietann/omamori/internal/intake"
 )
 
 const (
@@ -64,7 +66,7 @@ func (c *collector) hashFile(name, kind string, limit int64, keep int) (digest s
 	}
 	hasher := sha256.New()
 	var kept bytes.Buffer
-	reader := io.TeeReader(io.LimitReader(file, limit+1), hasher)
+	reader := io.TeeReader(io.LimitReader(intake.ReaderWithContext(c.ctx, file), limit+1), hasher)
 	if keep > 0 {
 		if _, err := io.CopyN(&kept, reader, int64(keep)); err != nil && err != io.EOF {
 			return "", nil, false

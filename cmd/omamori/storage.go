@@ -68,6 +68,13 @@ func (chosen storageFlags) config(env environment) (store.Config, error) {
 	if chosen.path != "" {
 		dsn = chosen.path
 	}
+	if dsn == "" && env.managedDatabase != nil {
+		var err error
+		dsn, err = env.managedDatabase()
+		if err != nil {
+			return store.Config{}, err
+		}
+	}
 	if dsn == "" {
 		if env.home == nil {
 			return store.Config{}, store.ErrConfig
@@ -93,16 +100,23 @@ func (chosen storageFlags) open(ctx context.Context, env environment, sources []
 	if err != nil {
 		return nil, err
 	}
+	if err := checkStoreLocation(config, sources); err != nil {
+		return nil, err
+	}
+	return store.Open(ctx, config)
+}
+
+func checkStoreLocation(config store.Config, sources []string) error {
 	if config.Driver == "sqlite" {
 		for _, source := range sources {
 			for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 				if err := pathguard.CheckOutputFolder(source, config.DSN+suffix); err != nil {
-					return nil, errors.New("the SQLite database must not overlap the input logs")
+					return errors.New("the SQLite database must not overlap the input logs")
 				}
 			}
 		}
 	}
-	return store.Open(ctx, config)
+	return nil
 }
 
 func runStore(args []string, env environment) int {

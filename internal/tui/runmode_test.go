@@ -75,7 +75,7 @@ func summaryBackend() *fakeBackend {
 
 func TestStartingTheRunLeavesFullScreenFirstAndThenPrintsWhatWasConfirmed(t *testing.T) {
 	backend := summaryBackend()
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}).WithVersion("v1.2"), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}).WithVersion("v1.2"), "enter", "enter", "enter")
 	if model.step != stepConsent {
 		t.Fatalf("step = %d", model.step)
 	}
@@ -101,7 +101,7 @@ func TestStartingTheRunLeavesFullScreenFirstAndThenPrintsWhatWasConfirmed(t *tes
 
 func TestARunWithoutASummaryPrintsTheWholeRequest(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, preview: "WHOLE REQUEST", runner: finishedRunner("r", true)}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	_, command := press(t, model, "enter")
 
@@ -270,7 +270,7 @@ func TestAfterQuitNothingIsLeftOnTheScreen(t *testing.T) {
 
 func TestNoPageHasFrameLines(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{keyedChoice, localChoice}, models: []string{"a", "b"}, reasoning: testLevels, preview: "p", summary: "s", runner: finishedRunner("r", true)}
-	base := sized(newModelWith("/work/project", backend, Defaults{}), 72, 30)
+	base := sized(exposureMenuWith("/work/project", backend, Defaults{}), 72, 30)
 
 	provider, _ := press(t, base, "enter")
 	key, _ := pressAll(t, base, "enter", "enter")
@@ -304,7 +304,7 @@ func TestEveryPageFitsEveryWindowHeightWithAHundredChoices(t *testing.T) {
 		{choices: providers},
 	} {
 		for height := 12; height <= 40; height += 4 {
-			model := sized(newModelWith("/work/project", backend, Defaults{}), 80, height)
+			model := sized(exposureMenuWith("/work/project", backend, Defaults{}), 80, height)
 			model, _ = pressAll(t, model, "enter")
 			if len(backend.choices) == 1 {
 				model, _ = pressAll(t, model, "enter")
@@ -324,7 +324,7 @@ func TestEveryPageFitsEveryWindowHeightWithAHundredChoices(t *testing.T) {
 }
 
 func TestTheDryRunPageShowsTheSummaryFirstAndTheFullRequestOnD(t *testing.T) {
-	model := sized(newModelWith("/work/project", summaryBackend(), Defaults{}), 80, 24)
+	model := sized(exposureMenuWith("/work/project", summaryBackend(), Defaults{}), 80, 24)
 	model, _ = pressAll(t, model, "enter", "enter", "enter")
 
 	view := model.View()
@@ -355,7 +355,7 @@ func TestTheDryRunPageShowsTheSummaryFirstAndTheFullRequestOnD(t *testing.T) {
 }
 
 func TestTheDryRunPageScrollsAndSwitchingStartsAtTheTop(t *testing.T) {
-	model := sized(newModelWith("/work/project", summaryBackend(), Defaults{}), 80, 24)
+	model := sized(exposureMenuWith("/work/project", summaryBackend(), Defaults{}), 80, 24)
 	model, _ = pressAll(t, model, "enter", "enter", "enter", "d")
 	height := model.consentViewHeight()
 
@@ -380,7 +380,7 @@ func TestTheDryRunPageScrollsAndSwitchingStartsAtTheTop(t *testing.T) {
 
 func TestLongDryRunLinesAreWrappedOnThePage(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, preview: "backend/node_modules/@angular-devkit/core/node_modules/rxjs/CHANGELOG.md and some more words after it"}
-	model := sized(newModelWith("/work/project", backend, Defaults{}), 30, 24)
+	model := sized(exposureMenuWith("/work/project", backend, Defaults{}), 30, 24)
 	model, _ = pressAll(t, model, "enter", "enter", "enter")
 
 	flat := strings.ReplaceAll(model.View(), "\n", "")
@@ -396,7 +396,7 @@ func TestLongDryRunLinesAreWrappedOnThePage(t *testing.T) {
 
 func TestWithoutASummaryTheDKeyAndTheHintAreAbsent(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, preview: "FULL TEXT ONLY"}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	after, _ := press(t, model, "d")
 
@@ -407,7 +407,7 @@ func TestWithoutASummaryTheDKeyAndTheHintAreAbsent(t *testing.T) {
 
 func TestANewPlanAndTheSavedChoicesPathStartWithTheSummary(t *testing.T) {
 	backend := summaryBackend()
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter", "d", "esc")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter", "d", "esc")
 	model, _ = pressAll(t, model, "enter", "enter", "enter")
 	if model.consentFull || !strings.Contains(model.View(), "SUMMARY LINE") {
 		t.Errorf("the second plan began with the full request:\n%s", model.View())
@@ -415,7 +415,7 @@ func TestANewPlanAndTheSavedChoicesPathStartWithTheSummary(t *testing.T) {
 
 	saved := summaryBackend()
 	saved.choices = []Choice{savedChoice}
-	quick := newModelWith("/work/project", saved, Defaults{ProviderID: "openai", Model: "gpt-x"})
+	quick := exposureMenuWith("/work/project", saved, Defaults{ProviderID: "openai", Model: "gpt-x"})
 	quick, _ = pressAll(t, quick, "enter", "d", "esc")
 	quick, _ = press(t, quick, "enter")
 	if quick.step != stepConsent || quick.consentFull || !strings.Contains(quick.View(), "SUMMARY LINE") {
@@ -424,7 +424,7 @@ func TestANewPlanAndTheSavedChoicesPathStartWithTheSummary(t *testing.T) {
 }
 
 func TestCancellingTheDryRunPrintsNothingAndSaysSoInTheMenu(t *testing.T) {
-	model, _ := pressAll(t, newModelWith("/work/project", summaryBackend(), Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", summaryBackend(), Defaults{}), "enter", "enter", "enter")
 
 	cancelled, command := press(t, model, "esc")
 
@@ -440,7 +440,7 @@ func TestPrintedTextIsCleanOfControlCharactersExceptOurColors(t *testing.T) {
 			step(hostile)
 			return Result{Report: hostile, Complete: true, SavedTo: hostile}, nil
 		}}
-	model, _ := pressAll(t, newModelWith(hostile, backend, Defaults{}).WithVersion(hostile), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith(hostile, backend, Defaults{}).WithVersion(hostile), "enter", "enter", "enter")
 	started, command := press(t, model, "enter")
 	finished := settle(started, command)
 
@@ -463,7 +463,7 @@ func FuzzScreens(f *testing.F) {
 			summary: note, preview: note, consent: note, canSaveKeys: true,
 			runner: finishedRunner(note, true, note, name),
 		}
-		model := sized(newModelWith(note, backend, Defaults{ProviderID: "b", Model: note}), 1+(width%200+200)%200, 4+(height%60+60)%60)
+		model := sized(exposureMenuWith(note, backend, Defaults{ProviderID: "b", Model: note}), 1+(width%200+200)%200, 4+(height%60+60)%60)
 
 		keys := []string{"enter", "down", "up", "esc", "d", "x", "backspace", "pgdown", "pgup", "home", "end", "b"}
 		for step := range 60 {

@@ -9,11 +9,12 @@
 
 [日本語](README.jp.md)
 
-Omamori is a blue-team tool for the terminal. It checks projects for leaked secrets, reads logs, packet
-captures and whole Linux and macOS systems, finds attacks with rules, and lets an AI review what it found. A **guard**
-sits between the AI and your data: secrets and personal data are removed before anything leaves your
-computer, the AI can only use read-only tools, and every claim the AI makes is checked by plain code before
-you see it.
+Omamori is a local-first host SIEM and investigation toolkit for Linux and macOS. Install its collector once, then use the terminal to
+inspect native events, hunt across them, and trace each alert to its evidence. The collector detects
+the operating system and uses its system log. It runs under the OS service manager while the TUI
+is closed. The background analyst groups repeated activity locally and uses AI for new behavior, selected security signals and periodic audits. Each automatic review draws from one daily token allowance shared with eligible sensor and investigation reviews. It checks cited evidence before creating a finding and notifies
+the operator according to the configured severity. Intake and deterministic rules continue during
+model outages. The home screen shows AI health, backlog and unread findings.
 
 It runs on your own computer, as a CLI with a terminal home screen and a local web dashboard. Most features
 need no AI at all. On a server, `omamori watch` keeps checking your app's logs and sends each new attack to
@@ -22,6 +23,30 @@ Slack, a webhook or email (see [Watch your own web app](#watch-your-own-web-app)
 **Status: v0.4.0, a public preview.** All features below run and have tests, and the main paths have been
 tested live (see [Live test results](#live-test-results)). It is not a finished product: read the limits of
 each feature. What changed in each version is in the [changelog](CHANGELOG.md).
+
+**Build from this checkout to use Host SIEM.** The native collector and grouped TUI are unreleased.
+Check the [published release notes](https://github.com/kenzietann/omamori/releases) before using a packaged download for these workflows.
+
+```sh
+go build -o ./omamori ./cmd/omamori
+./omamori ui
+```
+
+Open **Host SIEM**. On **Action**, press the right arrow to choose **Set up native collection**.
+Review the scope, account and database, then confirm. Choose **User** for startup at login or
+**System** for startup at boot. System installation requires administrator rights. On a Linux
+server, an administrator can run `sudo ./omamori siem install --scope system`.
+
+Press **a** at home to open the **AI monitor inbox**. The standard provider is an already-installed
+local Ollama model. You can choose a model, set a review budget, change notifications, pause review
+or explicitly authorize a cloud provider from the TUI. To upgrade a collector installed from an
+earlier checkout, run **Host SIEM → Set up native collection** once after rebuilding.
+[Continuous AI monitoring](docs/continuous-ai.md) · [Provider and notification settings](docs/ai-watch-settings.md)
+
+Open **Host SIEM → Recent host events** to see the first records. **Collector status and available
+sources** shows the journal, access level, service state, applied rules and last checkpoint. For
+a single foreground batch you can run `./omamori siem collect --once` without installing the service.
+[Native SIEM guide](docs/native-siem.md) · [Service setup](docs/native-service.md)
 
 ## Contents
 
@@ -58,12 +83,12 @@ Security teams want to use AI for blue-team work: checking logs, finding leaks, 
 logs and code are full of secrets and personal data. Sending them to an AI company as they are is a risk,
 and in a big company it can break company rules. And an AI that sounds sure can still be wrong.
 
-Omamori tries to fix both. You use your own API key. Before anything leaves your computer, the guard removes
+Omamori tries to fix both. You use your own API key. Before a request goes to an AI provider, the guard removes
 the sensitive data it can detect. After the AI answers, code checks each claim against the evidence and
 throws away what it cannot prove.
 
 It is for security engineers and developers, in teams of any size: a security team for first-pass work, or a
-small team with no security person. It is not a SIEM and not a hosted service.
+small team with no security person. The native SIEM runs on the host and stores its evidence locally.
 
 ## How the guard keeps your data safe
 
@@ -78,12 +103,11 @@ These rules hold for every feature:
   prompt-injection tests with booby-trapped files.
 - **Checked claims.** For the analyst features, every citation, count, time and link the AI gives is checked
   by code. Claims that fail are rejected and shown as rejected; the rule alerts never get replaced.
-- **You see it first.** Before a live AI run, you see the request that would be sent. Nothing is sent without
-  `--yes` (or your confirmation on the screen).
+- **Provider consent.** Interactive reviews show their request before confirmation. Continuous monitoring defaults to local inference. Recurring cloud reviews require a separate, store-bound consent for the provider, model, data scope and budget.
 - **Safe reports.** Reports show the place, the type and a placeholder, never the secret itself. Reports go
   into a new folder that is never inside the evidence.
-- **Your key stays yours.** The API key is never printed, logged or written to a file. On macOS a key that
-  works is kept in your Keychain.
+- **Provider credentials.** Interactive macOS reviews can use the Keychain. Recurring cloud review
+  uses separate owner-only credential files beside its store. The CLI and TUI mask keys in output.
 
 The [platform plan](docs/platform-plan.md) has the details and the tests behind each rule.
 
@@ -104,11 +128,12 @@ sha256 against `checksums.txt`, and installs nothing if they differ:
 curl -fsSL https://raw.githubusercontent.com/kenzietann/omamori/main/install.sh | sh
 ```
 
-It puts the binary in `/usr/local/bin` (or `~/.local/bin` if that cannot be written). `OMAMORI_VERSION=v0.4.0`
-installs a fixed version and `OMAMORI_INSTALL_DIR=/some/folder` chooses the folder. Read the script first if you
-like; it is short.
+It puts the binary in `/usr/local/bin` (or `~/.local/bin` if that cannot be written).
+`OMAMORI_VERSION` selects a published tag and `OMAMORI_INSTALL_DIR` chooses the destination.
+When the release includes Host SIEM, the terminal installer offers to start native monitoring.
+Unattended installs use binary-only mode unless you set `OMAMORI_SIEM_SCOPE=user` or `system`.
 
-**Go** 1.26.5 or newer:
+**Go** 1.26.11 or newer:
 
 ```sh
 go install github.com/kenzietann/omamori/cmd/omamori@latest
@@ -124,9 +149,9 @@ sudo mv omamori_0.4.0_darwin_arm64/omamori /usr/local/bin/
 omamori version
 ```
 
-The binaries are not signed. Homebrew and the install script download the file themselves, so macOS does not
-block them. If macOS refuses a file that a browser downloaded, run
-`xattr -d com.apple.quarantine /usr/local/bin/omamori` once. In a clone, `go install ./cmd/omamori` builds it.
+The commands use v0.3.1 on Apple silicon as an example. Use the version and platform of your download.
+The binaries lack Developer ID signing and notarization. If macOS blocks a browser download, use
+Homebrew or build the binary from source in a clone with `go install ./cmd/omamori`.
 
 **Use one way, and update with the same way.** Each way puts the binary in its own folder (Homebrew in
 `/opt/homebrew/bin`, the script in `/usr/local/bin` or `~/.local/bin`, Go in `~/go/bin`), so they do not
@@ -170,27 +195,46 @@ Each command prints where its report is. Open `report.html` in a browser. If Doc
 
 ## Two ways to use it: home screen or commands
 
-**Home screen.** `omamori ui <folder>` opens a terminal home menu for the folder: exposure check, log triage,
-detect, analyze, forensics (with or without the AI review), rule draft, the dashboard, stored runs, verify
-hashes, the attack lab and demo data. Each task with options opens a short form first. Text fields take
-paths (`~/` works), choices change with left and right, and every field can stay empty for the default. A
-wrong value brings you back to the form with the reason. AI tasks show the guarded request before you
-confirm; a recording on the form replays instead, and nothing is sent. When the run starts, the screen
-gives way to the normal terminal, so you can scroll and select the report.
+**Home screen.** Start with `omamori ui` or just `omamori` in an interactive terminal. Host SIEM is first, followed by four alphabetized workspaces, Settings and Quit. Open a folder in Evidence analysis or supply `omamori ui <folder>` for imports. Press `/` and type a task, tool
+or evidence type such as `pcap`, `CVE` or `case`. Use the arrow keys to select an action and Enter to
+open it. Tab moves between form fields and the left and right arrows change a choice. Each run shows
+its destination before you confirm. When it finishes, press `r` to read the report in the terminal
+with paging and line wrapping, or select and copy from your terminal scrollback.
+
+In a checkout, try `go run ./cmd/omamori ui ./testdata/fixtures/tool-exports` with the synthetic
+`trivy.json` included there. Open **Review tool exports**, select Trivy, enter the file name and enable
+**Store the run**. Open **Hunt stored evidence**, select alerts and search for a CVE. Copy the run ID
+and alert ID into **Incident cases** to link that finding to a case and review the source record.
+A saved **CISA KEV catalog** enables offline prioritization of listed CVEs in the same report.
+
+The same fixture folder contains a sensor alert, a follow-up package inventory, two intelligence feeds
+and a sandbox behavior report. You can follow one file digest from its source indicator to a sandbox
+signature and its linked evidence in a case. [TUI investigation walkthrough](docs/investigation-workflows.md)
 
 | Task on the home screen | What the form takes |
 |---|---|
-| Detect | rules folder, asset list, indicator list, log format, store the run |
-| Analyze | the same, and a recording to replay instead of asking a provider |
-| Forensics | saved `ps` and `ss` output, rules folder, file rules folder (or `none`), asset list, indicator list, store the run |
-| Forensics + AI review | the same, and a recording to replay |
+| Detect | rules folder, asset and indicator lists, log format, storage, optional known-good list for an unstored run |
+| Analyze | rules folder, asset and indicator lists, log format, storage and an optional analyst recording |
+| Forensics | process and socket snapshots, an exported macOS unified log, rules, file rules, assets, indicators, storage and an optional known-good list for an unstored run |
+| Forensics + AI review | forensic inputs, storage and an optional analyst recording |
 | Rule draft | goal, examples, clean logs, title, level, number of answers, log format, asset list, indicator list, a recording |
 | Verify hashes | the manifest of an earlier forensic run; the folder is the evidence |
 | Attack lab | no form: needs Docker |
 | Make demo data | logs and a system, the three-host campaign, or a day without attacks; a seed |
+| Review tool exports | format, file path relative to the evidence folder, results page and optional storage |
+| Host SIEM | discover native sources, manage the background service, inspect its heartbeat, see events and alerts, review alerts with AI |
+| Host detection rules | inspect the active OS profile, enable a reviewed rule or disable a custom rule |
+| Sensor watch | optionally ingest one Suricata or Wazuh JSONL file while using the rest of the TUI |
+| Hunt stored evidence / Saved hunts | search current evidence, save named hypotheses and rerun absolute or rolling time windows |
+| Patch verification | assign baseline Trivy findings to an owner and due date, verify a follow-up, or search prior reviews |
+| Defender containment | look up a device, isolate or release it after confirmation, and refresh a case receipt |
+| Investigate file hash | find sandbox behavior, intelligence indicators, and forensic events and alerts by exact SHA-256 |
+| ATT&CK rule coverage | technique or rule filter, event and file rule folders, optional local Navigator layer export |
+| Incident cases | find, open or create a case, link an alert, append a response note and update status |
+| CISA KEV catalog | download from CISA’s public mirror or search the saved copy by CVE, vendor or product |
 
-**Commands.** Every feature is also a command, for scripts and for options the forms do not have (the year
-and time zone of syslog, `--db`, `--dry-run`, `--timeout`). `omamori help` lists them all.
+**Commands.** `omamori help` lists the scriptable commands and flags, including the syslog year and
+timezone, `--db`, `--dry-run` and `--timeout`. Tool export review, the KEV catalog and ATT&CK coverage start in the TUI.
 
 ## Watch your own web app
 
@@ -585,7 +629,8 @@ folder may not be inside the evidence. Typical files:
 - It reduces what the AI company sees. It cannot control what the company does with it.
 - It reads log files, not live traffic. `watch` checks files again every few seconds and re-reads each whole
   file, so it is near real time, not instant, and large logs must be rotated. There is no agent that collects
-  logs from other machines, no blocking and no active response.
+  logs from other machines.
+- Native host SIEM collects the system journal or selected macOS unified logs while its OS service is running. Optional Sensor watch follows an external sensor file while the TUI is open. Detect also evaluates imported evidence in batches. Live device isolation requires a configured Microsoft Defender for Endpoint tenant and operator confirmation.
 - It sees only what a log says: not request bodies, and not an attack that the log does not name. A forged token
   or a guessed key that is refused only a few times stays under the rules.
 - The rules and the synthetic tests were written by me together. Numbers from them show that the code works

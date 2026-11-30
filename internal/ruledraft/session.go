@@ -38,6 +38,8 @@ type Config struct {
 	Sources  []string
 	// Attempts is how many answers the AI may give. After a refused answer it is told the fixed reasons.
 	Attempts int
+	// NativeEvidence indicates a bounded sample of this host’s stored events.
+	NativeEvidence bool
 }
 
 // Result is what a run gives. Attempts holds the verdict on each answer, in order.
@@ -272,6 +274,9 @@ func (session *Session) markdown(result Result) string {
 		out.WriteString("**" + session.label + ": recorded answers were checked. Nothing was sent to a provider.**\n\n")
 	}
 	out.WriteString("# Omamori rule draft\n\n")
+	if session.config.NativeEvidence {
+		out.WriteString("Evidence came from a bounded snapshot of this host’s stored events, including the selected examples. Coverage and match counts below apply to that snapshot.\n\n")
+	}
 	state := "No rule was accepted. No rule file was written."
 	if result.Accepted {
 		state = "A rule was accepted and saved as rule.yml."

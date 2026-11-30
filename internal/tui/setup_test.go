@@ -58,7 +58,7 @@ func hasNoUnsafeCharacters(view string) (rune, bool) {
 
 func TestTheSetupFlowForAProviderWithoutAKey(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, runner: finishedRunner("the report", true, "a step"), preview: "FIRST REQUEST LINE"}
-	model := newModelWith("/work/project", backend, Defaults{})
+	model := exposureMenuWith("/work/project", backend, Defaults{})
 
 	model, _ = press(t, model, "enter")
 	if model.step != stepProvider || !strings.Contains(model.View(), "Choose the AI provider") || !strings.Contains(model.View(), "FakeAI   no key needed") {
@@ -111,7 +111,7 @@ func TestTheSetupFlowForAProviderWithoutAKey(t *testing.T) {
 
 func TestTheProviderListShowsWhereEachKeyComes(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{keyedChoice, foundChoice, localChoice}}
-	model, _ := press(t, newModelWith("/work/project", backend, Defaults{}), "enter")
+	model, _ := press(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter")
 
 	view := model.View()
 	for _, want := range []string{"Anthropic   needs a key (ANTHROPIC_API_KEY)", "FoundAI   key found in FOUND_API_KEY", "FakeAI   no key needed"} {
@@ -140,7 +140,7 @@ func TestTheProviderThatIsPreselected(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			model, _ := press(t, newModelWith("/work/project", &fakeBackend{choices: testCase.choices}, testCase.defaults), "enter")
+			model, _ := press(t, exposureMenuWith("/work/project", &fakeBackend{choices: testCase.choices}, testCase.defaults), "enter")
 
 			if model.providerCursor != testCase.wantCursor {
 				t.Errorf("cursor = %d, want %d", model.providerCursor, testCase.wantCursor)
@@ -150,7 +150,7 @@ func TestTheProviderThatIsPreselected(t *testing.T) {
 }
 
 func TestTheProviderListMovesAndGoesBack(t *testing.T) {
-	model, _ := press(t, newModelWith("/work/project", &fakeBackend{choices: []Choice{keyedChoice, foundChoice, localChoice}}, Defaults{}), "enter")
+	model, _ := press(t, exposureMenuWith("/work/project", &fakeBackend{choices: []Choice{keyedChoice, foundChoice, localChoice}}, Defaults{}), "enter")
 
 	model.providerCursor = 0
 	for name, testCase := range map[string]struct {
@@ -182,7 +182,7 @@ func TestTheProviderListMovesAndGoesBack(t *testing.T) {
 }
 
 func TestNoProvidersOrNoBackendStopsTheSetup(t *testing.T) {
-	model, _ := press(t, newModelWith("/work/project", &fakeBackend{}, Defaults{}), "enter")
+	model, _ := press(t, exposureMenuWith("/work/project", &fakeBackend{}, Defaults{}), "enter")
 
 	if model.step != stepMenu || !strings.Contains(model.View(), "No AI provider is available.") {
 		t.Errorf("step = %d:\n%s", model.step, model.View())
@@ -191,7 +191,7 @@ func TestNoProvidersOrNoBackendStopsTheSetup(t *testing.T) {
 
 func TestTheModelListMovesAndChooses(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, models: []string{"alpha", "beta", "gamma"}, preview: "p", runner: finishedRunner("r", true)}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 
 	if want := []string{"m", "alpha", "beta", "gamma"}; !slices.Equal(model.models, want) || model.modelCursor != 0 {
 		t.Fatalf("models = %q, cursor = %d: the default model is added on top and selected", model.models, model.modelCursor)
@@ -223,7 +223,7 @@ func TestTheModelListMovesAndChooses(t *testing.T) {
 
 func TestTypingAModelNameIsTheLastLineOfTheList(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, preview: "p", runner: finishedRunner("r", true)}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "down", "down", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "down", "down", "enter")
 
 	if !model.modelTyping || len(model.modelInput) != 0 || !strings.Contains(model.View(), "Model name:") {
 		t.Fatalf("the typing screen is wrong:\n%s", model.View())
@@ -280,7 +280,7 @@ func TestWhenTheListFailsTheUserTypesTheNameWithAHint(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			testCase.backend.choices = []Choice{keyedChoice}
 			testCase.backend.preview = "p"
-			model, _ := pressAll(t, newModelWith("/work/project", testCase.backend, Defaults{ProviderID: "anthropic", Model: "from-settings"}), "enter", "enter")
+			model, _ := pressAll(t, exposureMenuWith("/work/project", testCase.backend, Defaults{ProviderID: "anthropic", Model: "from-settings"}), "enter", "enter")
 			model = typeText(t, model, "typed-key")
 			model, _ = pressAll(t, model, "enter")
 
@@ -301,7 +301,7 @@ func TestWhenTheListFailsTheUserTypesTheNameWithAHint(t *testing.T) {
 
 func TestEscapeDuringLoadingGoesBackAndALateAnswerIsIgnored(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter")
 	model, command := press(t, model, "enter")
 
 	for _, key := range []string{"enter", "down", "x"} {
@@ -329,7 +329,7 @@ func TestEscapeDuringLoadingGoesBackAndALateAnswerIsIgnored(t *testing.T) {
 
 func TestQuitAndCtrlCWorkOnTheLoadingScreenAndTheList(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}}
-	loading, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter")
+	loading, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter")
 	loading, _ = press(t, loading, "enter")
 	listed := settle(loading, func() tea.Msg { return modelsMsg{fetch: loading.fetchID, models: []string{"a"}} })
 
@@ -348,7 +348,7 @@ func TestALongListScrollsInsideTheWindow(t *testing.T) {
 		names = append(names, fmt.Sprintf("model-%03d", number))
 	}
 	backend := &fakeBackend{choices: []Choice{localChoice}, models: names, preview: "p"}
-	model := sized(newModelWith("/work/project", backend, Defaults{}), 80, 14)
+	model := sized(exposureMenuWith("/work/project", backend, Defaults{}), 80, 14)
 	model, _ = pressAll(t, model, "enter", "enter")
 
 	if count := strings.Count(model.View(), "\n") + 1; count > 14 {
@@ -384,7 +384,7 @@ func TestALongListScrollsInsideTheWindow(t *testing.T) {
 func TestNamesFromTheProviderAreShownSafely(t *testing.T) {
 	hostile := "evil\x1b[2J\u202emodel"
 	backend := &fakeBackend{choices: []Choice{localChoice}, models: []string{hostile, strings.Repeat("w", 400)}}
-	model := sized(newModelWith("/work/project", backend, Defaults{}), 40, 20)
+	model := sized(exposureMenuWith("/work/project", backend, Defaults{}), 40, 20)
 	model, _ = pressAll(t, model, "enter", "enter")
 
 	if character, ok := hasNoUnsafeCharacters(model.View()); !ok {
@@ -414,7 +414,7 @@ func TestTheDefaultModelIsSelectedAndTheSettingsCanChangeIt(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			backend := &fakeBackend{choices: []Choice{keyedChoice}, models: testCase.models}
-			model, _ := pressAll(t, newModelWith("/work/project", backend, testCase.defaults), "enter", "enter", "x", "enter")
+			model, _ := pressAll(t, exposureMenuWith("/work/project", backend, testCase.defaults), "enter", "enter", "x", "enter")
 
 			if model.models[model.modelCursor] != testCase.wantModel || model.models[0] != testCase.wantFirst {
 				t.Errorf("selected %q, first %q, want %q and %q", model.models[model.modelCursor], model.models[0], testCase.wantModel, testCase.wantFirst)
@@ -425,7 +425,7 @@ func TestTheDefaultModelIsSelectedAndTheSettingsCanChangeIt(t *testing.T) {
 
 func TestPastedAndLongInputIsCleaned(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{noModelCheck}, modelsErr: errors.New("no list")}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "x", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "x", "enter")
 
 	model = pasteText(t, model, "a\nb\x00c\x1b[31md\u202ee\r\tf")
 	if got := string(model.modelInput); got != "abc[31mdef" {
@@ -444,7 +444,7 @@ func TestPastedAndLongInputIsCleaned(t *testing.T) {
 func TestTheKeyStepHidesTheKeyEverywhere(t *testing.T) {
 	const key = "sk-SECRET-key-123456"
 	backend := &fakeBackend{choices: []Choice{keyedChoice}, preview: "p", runner: finishedRunner("the report", true, "step")}
-	model := newModelWith("/work/project", backend, Defaults{})
+	model := exposureMenuWith("/work/project", backend, Defaults{})
 	model, _ = pressAll(t, model, "enter", "enter")
 
 	if model.step != stepKey || !strings.Contains(model.View(), "API key (hidden):") || !strings.Contains(model.View(), "set ANTHROPIC_API_KEY") || len(backend.modelCalls) != 0 {
@@ -502,7 +502,7 @@ func TestTheKeyStepHidesTheKeyEverywhere(t *testing.T) {
 
 func TestAKeyInTheEnvironmentSkipsTheKeyStep(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{foundChoice}, models: []string{"some-model"}, preview: "p", runner: finishedRunner("r", true)}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 
 	if model.step != stepModel || backend.modelCalls[0] != (modelCall{"found", ""}) {
 		t.Fatalf("step = %d, model calls = %+v, want the key step skipped and no key passed", model.step, backend.modelCalls)
@@ -517,7 +517,7 @@ func TestAKeyInTheEnvironmentSkipsTheKeyStep(t *testing.T) {
 func TestSetupErrorsAreShownWhereTheUserCanFixThem(t *testing.T) {
 	const key = "wrong-key"
 	backend := &fakeBackend{choices: []Choice{keyedChoice}, prepareErr: errors.New("the provider could not be set up")}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 	model = typeText(t, model, key)
 	model, _ = pressAll(t, model, "enter")
 
@@ -536,7 +536,7 @@ func TestSetupErrorsAreShownWhereTheUserCanFixThem(t *testing.T) {
 	}
 
 	typing := &fakeBackend{choices: []Choice{localChoice}, modelsErr: errors.New("x"), prepareErr: errors.New("the project folder is not usable")}
-	again, _ := pressAll(t, newModelWith("/work/project", typing, Defaults{}), "enter", "enter", "enter")
+	again, _ := pressAll(t, exposureMenuWith("/work/project", typing, Defaults{}), "enter", "enter", "enter")
 	if again.step != stepModel || !strings.Contains(again.View(), "the project folder is not usable") {
 		t.Errorf("an error on the typing screen is not shown:\n%s", again.View())
 	}
@@ -546,7 +546,7 @@ func TestSetupErrorsAreShownWhereTheUserCanFixThem(t *testing.T) {
 	}
 
 	listed := &fakeBackend{choices: []Choice{localChoice}, prepareErr: errors.New("the project folder is not usable")}
-	onList, _ := pressAll(t, newModelWith("/work/project", listed, Defaults{}), "enter", "enter", "enter")
+	onList, _ := pressAll(t, exposureMenuWith("/work/project", listed, Defaults{}), "enter", "enter", "enter")
 	if onList.step != stepModel || onList.modelTyping || !strings.Contains(onList.View(), "the project folder is not usable") {
 		t.Errorf("an error on the list is not shown:\n%s", onList.View())
 	}
@@ -557,7 +557,7 @@ func TestCancellingTheConsentSendsNothing(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			calls := 0
 			backend := &fakeBackend{choices: []Choice{localChoice}, preview: "p", runner: func(context.Context, func(string)) (Result, error) { calls++; return Result{}, nil }}
-			model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+			model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 			model, command := press(t, model, key)
 
@@ -580,7 +580,7 @@ func TestNothingStartsUntilEnterOnTheConsentScreen(t *testing.T) {
 		calls++
 		return Result{Report: "r", Complete: true}, nil
 	}}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	for _, key := range []string{"up", "down", "pgup", "pgdown", "b", "x"} {
 		model, _ = press(t, model, key)
@@ -604,7 +604,7 @@ func TestNothingStartsUntilEnterOnTheConsentScreen(t *testing.T) {
 
 func TestQuitOnTheConsentScreenStartsNothing(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, preview: "p", runner: finishedRunner("r", true)}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	_, command := press(t, model, "q")
 
@@ -644,7 +644,7 @@ func TestUntrustedSetupTextIsCleaned(t *testing.T) {
 			runner:     hostileRunner(hostile),
 			prepareErr: errors.New(hostile),
 		}
-		model := newModelWith(hostile, backend, Defaults{ProviderID: hostile, Model: hostile})
+		model := exposureMenuWith(hostile, backend, Defaults{ProviderID: hostile, Model: hostile})
 
 		var views []string
 		model, _ = press(t, model, "enter")
@@ -688,7 +688,7 @@ func FuzzSetup(f *testing.F) {
 			preview:   note, runner: finishedRunner(note, true, note), prepareErr: errors.New(note),
 		}
 		secret := "KEY-" + keyText
-		model := sized(newModelWith(note, backend, Defaults{}), width%300, height%100)
+		model := sized(exposureMenuWith(note, backend, Defaults{}), width%300, height%100)
 
 		var views []string
 		for _, step := range []func(Model) Model{
@@ -732,7 +732,7 @@ func hostileRunner(hostile string) Runner {
 
 func TestAVeryLongDefaultModelIsCut(t *testing.T) {
 	long := Choice{ID: "long", Name: "LongAI", KeyEnv: "LONG_KEY"}
-	model, _ := pressAll(t, newModelWith("/work/project", &fakeBackend{choices: []Choice{long}}, Defaults{ProviderID: "long", Model: strings.Repeat("m", 500)}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", &fakeBackend{choices: []Choice{long}}, Defaults{ProviderID: "long", Model: strings.Repeat("m", 500)}), "enter", "enter")
 	model = typeText(t, model, "typed-key")
 	model, _ = pressAll(t, model, "enter")
 
@@ -743,7 +743,7 @@ func TestAVeryLongDefaultModelIsCut(t *testing.T) {
 
 func TestSeveralPastesCannotGrowThePastTheLimit(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{noModelCheck}, modelsErr: errors.New("no list")}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "x", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "x", "enter")
 
 	for range 5 {
 		model = pasteText(t, model, strings.Repeat("x", 150))
@@ -756,7 +756,7 @@ func TestSeveralPastesCannotGrowThePastTheLimit(t *testing.T) {
 
 func TestGoingBackFromTheModelListForgetsTheKey(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{keyedChoice}}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 	model = typeText(t, model, "sk-SECRET")
 	model, _ = pressAll(t, model, "enter")
 	if model.step != stepModel || len(model.keyInput) == 0 {
@@ -774,7 +774,7 @@ var testLevels = []ReasoningChoice{{"", "default (medium)"}, {"low", "low"}, {"h
 
 func TestTheReasoningStepComesAfterTheModelAndNothingIsSentBeforeIt(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, reasoning: testLevels, preview: "p", runner: finishedRunner("r", true)}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	if model.step != stepReasoning || len(backend.setups) != 0 {
 		t.Fatalf("step = %d, setups = %+v: the backend must not be asked before the level is chosen", model.step, backend.setups)
@@ -801,7 +801,7 @@ func TestTheReasoningStepComesAfterTheModelAndNothingIsSentBeforeIt(t *testing.T
 func TestTheDefaultReasoningLevelSendsNothingExtra(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, reasoning: testLevels, preview: "p"}
 
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter", "enter")
 
 	if model.step != stepConsent || backend.setups[0].Reasoning != "" {
 		t.Errorf("step = %d, setups = %+v", model.step, backend.setups)
@@ -816,7 +816,7 @@ func TestTheReasoningStepIsSkippedWhenThereIsNoChoice(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			backend := &fakeBackend{choices: []Choice{localChoice}, reasoning: choices, preview: "p"}
 
-			model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+			model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 			if model.step != stepConsent || backend.setups[0].Reasoning != "" {
 				t.Errorf("step = %d, setups = %+v", model.step, backend.setups)
@@ -828,7 +828,7 @@ func TestTheReasoningStepIsSkippedWhenThereIsNoChoice(t *testing.T) {
 func TestEscapeFromTheReasoningStepGoesBackToTheModelAndKeepsTheKey(t *testing.T) {
 	const key = "sk-SECRET-key-123456"
 	backend := &fakeBackend{choices: []Choice{keyedChoice}, models: []string{"alpha", "claude-test"}, reasoning: testLevels, preview: "p"}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 	model = typeText(t, model, key)
 	model, _ = pressAll(t, model, "enter", "enter")
 	if model.step != stepReasoning {
@@ -852,7 +852,7 @@ func TestEscapeFromTheReasoningStepGoesBackToTheModelAndKeepsTheKey(t *testing.T
 
 func TestEscapeFromTheReasoningStepReturnsToATypedModel(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, modelsErr: errors.New("no list"), reasoning: testLevels, preview: "p"}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	model, _ = press(t, model, "esc")
 
@@ -863,7 +863,7 @@ func TestEscapeFromTheReasoningStepReturnsToATypedModel(t *testing.T) {
 
 func TestTheModelNameForTheChoicesIsTrimmedAndTyped(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, modelsErr: errors.New("no list"), reasoning: testLevels}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 	for range 5 {
 		model, _ = press(t, model, "backspace")
 	}
@@ -878,7 +878,7 @@ func TestTheModelNameForTheChoicesIsTrimmedAndTyped(t *testing.T) {
 
 func TestAnOldReasoningChoiceDoesNotFollowADifferentModel(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, models: []string{"has-levels", "plain"}, reasoning: testLevels, prepareErr: errors.New("fail"), preview: "p"}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "down", "enter", "down", "down", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "down", "enter", "down", "down", "enter")
 	if model.setupError == "" || backend.setups[0].Reasoning != "high" {
 		t.Fatalf("setups = %+v, error %q", backend.setups, model.setupError)
 	}
@@ -895,7 +895,7 @@ func TestAnOldReasoningChoiceDoesNotFollowADifferentModel(t *testing.T) {
 
 func TestASetupErrorOnTheReasoningStepIsShownAndCanBeRetried(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, reasoning: testLevels, prepareErr: errors.New("this reasoning level is not available for this model"), preview: "p"}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter", "down", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter", "down", "enter")
 
 	if model.step != stepReasoning || !strings.Contains(model.View(), "this reasoning level is not available for this model") {
 		t.Fatalf("step = %d:\n%s", model.step, model.View())
@@ -910,7 +910,7 @@ func TestASetupErrorOnTheReasoningStepIsShownAndCanBeRetried(t *testing.T) {
 func TestReasoningLabelsFromTheBackendAreShownSafelyAndFit(t *testing.T) {
 	hostile := "level\x1b[2J\u202e" + strings.Repeat("w", 200)
 	backend := &fakeBackend{choices: []Choice{localChoice}, reasoning: []ReasoningChoice{{"", hostile}, {"high", "high"}}, preview: "p"}
-	model := sized(newModelWith("/work/project", backend, Defaults{}), 40, 20)
+	model := sized(exposureMenuWith("/work/project", backend, Defaults{}), 40, 20)
 	model, _ = pressAll(t, model, "enter", "enter", "enter")
 
 	if character, ok := hasNoUnsafeCharacters(model.View()); !ok {
@@ -925,7 +925,7 @@ func TestReasoningLabelsFromTheBackendAreShownSafelyAndFit(t *testing.T) {
 
 func TestQuitWorksOnTheReasoningStep(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, reasoning: testLevels}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	for _, key := range []string{"q", "ctrl+c"} {
 		if _, command := press(t, model, key); !isQuit(command) {
@@ -939,7 +939,7 @@ func TestQuitWorksOnTheReasoningStep(t *testing.T) {
 
 func TestTheReasoningListGoesAroundTheEnds(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, reasoning: testLevels, preview: "p"}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	up, _ := press(t, model, "up")
 	around, _ := pressAll(t, model, "down", "down", "down")
@@ -955,7 +955,7 @@ func TestTheReasoningListGoesAroundTheEnds(t *testing.T) {
 
 func TestAListWithOneLineStaysPut(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{localChoice}, models: []string{}, modelsErr: errors.New("x")}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter")
 
 	for _, key := range []string{"up", "down", "up"} {
 		model, _ = press(t, model, key)
@@ -965,7 +965,7 @@ func TestAListWithOneLineStaysPut(t *testing.T) {
 	}
 
 	onlyTyping := &fakeBackend{choices: []Choice{{ID: "x", Name: "X", Local: true}}, models: []string{"only"}}
-	listed, _ := pressAll(t, newModelWith("/work/project", onlyTyping, Defaults{}), "enter", "enter")
+	listed, _ := pressAll(t, exposureMenuWith("/work/project", onlyTyping, Defaults{}), "enter", "enter")
 	listed.models, listed.modelCursor = nil, 0
 	for _, key := range []string{"up", "down", "up"} {
 		listed, _ = press(t, listed, key)

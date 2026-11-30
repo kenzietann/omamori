@@ -1,44 +1,107 @@
-# Runs the test gate of Omamori on every push to main and on every pull request.
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Version of the archives to verify before publishing
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  archives:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.build.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Format
-        run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
-      - name: Vet
-        run: go vet ./...
-      - name: Test
+      - name: Build release archives and validate formula
+        id: build
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          tag="$RELEASE_TAG"
+          if [ -z "$tag" ]; then
+            tag="v$(sed -n 's/^## \[\([0-9][0-9.]*\)\].*/\1/p' CHANGELOG.md | head -n 1)"
+          fi
+          printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          sh -n scripts/release.sh
+          sh -n scripts/formula.sh
+          scripts/release.sh "$tag"
+          scripts/formula.sh "$tag" > "$RUNNER_TEMP/omamori.rb"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omamori-release-archives
+          path: |
+            dist/*.tar.gz
+            dist/checksums.txt
+            dist/notes.md
+          if-no-files-found: error
+
+  test:
+    needs: archives
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      OMAMORI_TEST_LOCAL_AI: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Format and vet
+        run: |
+          test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+          go vet ./...
+      - name: Go tests
         run: go test -race ./...
+      - name: Go vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Dashboard tests
         run: npm ci --prefix tests && npm test --prefix tests
-      - name: Install script and Homebrew formula
+      - name: Installer contract
         run: |
           sh -n install.sh
-          sh -n scripts/formula.sh
-          tag="v$(sed -n 's/^## \[\([0-9][0-9.]*\)\].*/\1/p' CHANGELOG.md | head -n 1)"
-          scripts/release.sh "$tag" > /dev/null
-          scripts/formula.sh "$tag" > "$RUNNER_TEMP/omamori.rb"
-          OMAMORI_VERSION="$tag" OMAMORI_BASE_URL="file://$PWD/dist" \
-            OMAMORI_INSTALL_DIR="$RUNNER_TEMP/bin" ./install.sh
-          "$RUNNER_TEMP/bin/omamori" version
+          python3 scripts/test-install.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: omamori-release-archives
+          path: dist
+      - name: Install the verified archive
+        env:
+          OMAMORI_VERSION: ${{ needs.archives.outputs.tag }}
+          OMAMORI_SIEM_SCOPE: skip
+          OMAMORI_INSTALL_DIR: ${{ runner.temp }}/omamori-bin
+        run: |
+          (cd dist && shasum -a 256 -c checksums.txt)
+          OMAMORI_BASE_URL="file://$PWD/dist" ./install.sh
+          test "$("$OMAMORI_INSTALL_DIR/omamori" version)" = "omamori ${OMAMORI_VERSION#v}"
+      - name: Native Linux journal ingestion from the archive
+        if: runner.os == 'Linux'
+        run: scripts/test-native-journal.sh "$RUNNER_TEMP/omamori-bin/omamori" --system-service
+      - name: Native macOS collection from the archive
+        if: runner.os == 'macOS'
+        env:
+          OMAMORI_DB_DRIVER: sqlite
+          OMAMORI_DB_DSN: ${{ runner.temp }}/native-smoke.sqlite
+        run: |
+          binary="$RUNNER_TEMP/omamori-bin/omamori"
+          "$binary" siem discover
+          "$binary" siem collect --once
+          "$binary" siem events | grep -F '# Native host events'

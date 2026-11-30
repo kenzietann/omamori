@@ -78,7 +78,9 @@ Commands:
                       webhook or by email. Writes no report; see "Flags for watch" below
   dashboard [folder]  local web dashboard: investigations and confirmed runs
   store <command>    stored runs, event/alert search, cases and timelines (run "omamori store" for usage)
-  ui <folder>         open the home screen, where you choose a task
+  ui [folder]         open the terminal workspace for sensor watch, saved hunts, patch verification,
+                      Defender containment, intel imports and investigations
+  siem                manage the native host collector; see "omamori siem help"
   replay <recording> [folder or log file]
                       play back the recorded answers of an earlier run. Nothing is sent. For an analyst run,
                       give the --rules, --assets, --indicators and --format that it used
@@ -178,7 +180,8 @@ is saved in your Keychain, and you can remove it in Settings.
 )
 
 type environment struct {
-	stdout, stderr io.Writer
+	managedDatabase func() (string, error)
+	stdout, stderr  io.Writer
 	// stdin gives the answers of the person, for the questions of known-good add. Without it, every answer
 	// is no. keyboard says that stdin is a terminal: only then does an empty answer mean yes.
 	stdin      io.Reader
@@ -216,6 +219,9 @@ func mergeDefaults(chosen settings, saved appconfig.Settings) tui.Defaults {
 
 func run(args []string, env environment) int {
 	if len(args) == 0 {
+		if env.keyboard && env.openScreen != nil {
+			return runScreen("ui", nil, env)
+		}
 		fmt.Fprint(env.stdout, helpMessage)
 		return exitOK
 	}
@@ -252,6 +258,8 @@ func run(args []string, env environment) int {
 		return runScenario(rest, env)
 	case "dashboard":
 		return runDashboard(rest, env)
+	case "siem":
+		return runSIEM(rest, env)
 	case "store":
 		return runStore(rest, env)
 	case "rule":
@@ -374,6 +382,9 @@ func layerTriageConfig(chosen settings, env environment, recorded *replay.Settin
 
 func runScreen(command string, args []string, env environment) int {
 	parse := parseSettings
+	if command == "ui" {
+		parse = parseUISettings
+	}
 	if command == "triage" {
 		parse = parseTriage
 	}

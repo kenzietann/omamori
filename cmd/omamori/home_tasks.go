@@ -25,7 +25,7 @@ import (
 	"github.com/kenzietann/omamori/internal/tui"
 )
 
-func (b backend) prepareHome(setup tui.Setup) (tui.Plan, error) {
+func (b backend) prepareHome(ctx context.Context, setup tui.Setup) (tui.Plan, error) {
 	if setup.Replay && (setup.Options.Recording == "" || setup.Task != tui.TaskAnalyze && setup.Task != tui.TaskForensicsAnalyze) {
 		return tui.Plan{}, errors.New("open an analyst recording with the replay command, or give it on the form of Analyze")
 	}
@@ -79,33 +79,21 @@ func (b backend) prepareHome(setup tui.Setup) (tui.Plan, error) {
 		return plan, nil
 	}
 	if setup.Task == tui.TaskStored {
-		cfg, err := (storageFlags{}).config(b.storageEnv())
-		if err != nil {
-			return tui.Plan{}, err
-		}
-		if cfg.Driver == "sqlite" {
-			if _, err := os.Stat(cfg.DSN); err != nil {
-				return tui.Plan{}, errors.New("no local store exists yet; run detect or analyze with --store first")
-			}
-		}
-		plan := localHomePlan("Stored runs", "Read up to 100 saved runs from the configured database.", func(ctx context.Context) (tui.Result, error) {
-			db, err := store.Open(ctx, cfg)
-			if err != nil {
-				return tui.Result{}, err
-			}
-			defer db.Close()
+		return b.prepareStorePlan("Stored runs", "List the 100 most recent saved runs. Use a run ID in Hunt to search its evidence.", false, func(ctx context.Context, db *store.DB) (tui.Result, error) {
 			runs, err := db.ListRuns(ctx, store.Query{Limit: 100})
 			if err != nil {
 				return tui.Result{}, err
 			}
-			data, err := json.MarshalIndent(runs, "", "  ")
-			return tui.Result{Complete: err == nil, Report: "# Stored runs\n\n" + string(data)}, err
+			var out strings.Builder
+			out.WriteString("# Stored runs\n\n")
+			if len(runs) == 0 {
+				out.WriteString("No saved runs yet. Enable Store the run in Detect or Review tool exports.\n")
+			}
+			for _, run := range runs {
+				fmt.Fprintf(&out, "%s  %s · %d events · %d alerts\n  %s\n", run.Made.UTC().Format(time.RFC3339), singleLine(run.Label), run.EventCount, run.AlertCount, run.ID)
+			}
+			return tui.Result{Complete: true, Report: out.String()}, nil
 		})
-		if cfg.Driver != "sqlite" {
-			plan.Local = false
-			plan.ConsentText = "Read saved runs from the configured database server. No AI provider is used."
-		}
-		return plan, nil
 	}
 	forensic := setup.Task == tui.TaskForensics || setup.Task == tui.TaskForensicsAnalyze
 	ai := setup.Task == tui.TaskAnalyze || setup.Task == tui.TaskForensicsAnalyze
@@ -113,7 +101,7 @@ func (b backend) prepareHome(setup tui.Setup) (tui.Plan, error) {
 	if err != nil {
 		return tui.Plan{}, err
 	}
-	machines, known, err := b.homeLists(options)
+	machines, known, err := b.homeLists(ctx, options)
 	if err != nil {
 		return tui.Plan{}, err
 	}
@@ -122,11 +110,22 @@ func (b backend) prepareHome(setup tui.Setup) (tui.Plan, error) {
 	base := analysisrun.Base{}
 	title := "Detect"
 	if forensic {
-		processes, sockets, err := b.homeSnapshots(options)
+		if forensics.IsSystemRoot(b.config.Target) {
+			sources = forensics.LivePlaces(b.config.Target)
+		}
+		processes, err := b.optionalPath(options.Processes)
 		if err != nil {
 			return tui.Plan{}, err
 		}
-		for _, snapshot := range []string{processes, sockets} {
+		sockets, err := b.optionalPath(options.Sockets)
+		if err != nil {
+			return tui.Plan{}, err
+		}
+		unified, err := b.optionalPath(options.UnifiedLog)
+		if err != nil {
+			return tui.Plan{}, err
+		}
+		for _, snapshot := range []string{processes, sockets, unified} {
 			if snapshot != "" {
 				sources = append(sources, snapshot)
 			}
@@ -135,23 +134,29 @@ func (b backend) prepareHome(setup tui.Setup) (tui.Plan, error) {
 		if err != nil {
 			return tui.Plan{}, err
 		}
-		result, err := forensics.Run(b.config.Target, set, rulesFrom, forensics.Options{Year: year, Location: location, Processes: processes, Sockets: sockets, Assets: machines, Indicators: known, FileRules: fileRules}, now)
+		result, err := forensics.RunContext(ctx, b.config.Target, set, rulesFrom, forensics.Options{Year: year, Location: location, Processes: processes, Sockets: sockets, UnifiedLog: unified, Assets: machines, Indicators: known, FileRules: fileRules}, now)
 		if err != nil {
 			return tui.Plan{}, err
 		}
 		if len(result.Manifest.Entries) == 0 {
-			return tui.Plan{}, errors.New("no artifact was found. The folder must be the top of a Linux system, with folders like etc, var and home in it")
+			return tui.Plan{}, errors.New("no artifacts found. Choose a Linux system root (etc, var, home) or a macOS system root (Library, Users, private)")
+		}
+		if err := b.applyHomeKnownGood(&result.Outcome, options, sources, ai); err != nil {
+			return tui.Plan{}, err
 		}
 		outcome = result.Outcome
 		title = "Forensics"
 		base = analysisrun.Base{Report: forensics.Markdown(result), Prefix: "forensics", Files: map[string]string{"manifest.json": result.ManifestText, "manifest.sha256": result.ManifestSHA256 + "  manifest.json\n"}}
 	} else {
-		outcome, err = detect.Run([]string{b.config.Target}, set, rulesFrom, intake.Options{Year: year, Location: location, Format: options.Format, Assets: machines, Indicators: known}, now)
+		outcome, err = detect.RunContext(ctx, []string{b.config.Target}, set, rulesFrom, intake.Options{Year: year, Location: location, Format: options.Format, Assets: machines, Indicators: known}, now)
 		if err != nil {
 			return tui.Plan{}, err
 		}
 		if len(outcome.Intake.Files) == 0 || len(outcome.Intake.Events) == 0 {
 			return tui.Plan{}, errors.New("no event could be read from the logs in this folder. Choose the log format on the form")
+		}
+		if err := b.applyHomeKnownGood(&outcome, options, sources, ai); err != nil {
+			return tui.Plan{}, err
 		}
 	}
 	storeText := ""
@@ -162,8 +167,11 @@ func (b backend) prepareHome(setup tui.Setup) (tui.Plan, error) {
 		}
 		storeText = " The run is then stored in " + where + "."
 	}
+	if info := known.FeedSummary(); info != "" {
+		storeText += "\n" + info
+	}
 	if ai {
-		return b.prepareReview(setup, outcome, base, sources, title, storeText)
+		return b.prepareReview(ctx, setup, outcome, base, sources, title, storeText)
 	}
 	report := base.Report
 	if report == "" {
@@ -178,7 +186,7 @@ func (b backend) prepareHome(setup tui.Setup) (tui.Plan, error) {
 		prefix = "forensics"
 	}
 	directory := filepath.Join(b.config.OutputBase, prefix+"-"+now.UTC().Format("20060102-150405"))
-	plan := localHomePlan(title, fmt.Sprintf("Read-only collection found %d events and %d alerts. Write reports to %s.%s", len(outcome.Intake.Events), len(outcome.Result.Alerts), directory, storeText), func(ctx context.Context) (tui.Result, error) {
+	plan := localHomePlan(title, fmt.Sprintf("Read-only collection found %d events and %s. Write reports to %s.%s", len(outcome.Intake.Events), outcome.Summary(), directory, storeText), func(ctx context.Context) (tui.Result, error) {
 		if ctx.Err() != nil {
 			return tui.Result{}, ctx.Err()
 		}
@@ -215,7 +223,7 @@ func (b backend) prepareHome(setup tui.Setup) (tui.Plan, error) {
 // prepareReview is the checked AI review of the home screen, live or from a recording. With storage, the
 // database is opened only when the run starts, and the run is made again from the same alerts with the store,
 // so the request that is sent is the one that was shown.
-func (b backend) prepareReview(setup tui.Setup, outcome detect.Outcome, base analysisrun.Base, sources []string, title, storeText string) (tui.Plan, error) {
+func (b backend) prepareReview(ctx context.Context, setup tui.Setup, outcome detect.Outcome, base analysisrun.Base, sources []string, title, storeText string) (tui.Plan, error) {
 	runSetup := taskrun.Setup{ProviderID: setup.ProviderID, Model: setup.Model, Key: setup.Key, Reasoning: setup.Reasoning}
 	if setup.Options.Recording != "" {
 		recorded, err := b.homeRecording(setup.Options)
@@ -225,7 +233,7 @@ func (b backend) prepareReview(setup tui.Setup, outcome detect.Outcome, base ana
 		runSetup = taskrun.Setup{Recording: recorded}
 	}
 	config := analysisrun.Config{Provider: b.config, Sources: sources, Base: base}
-	session, err := analysisrun.Prepare(context.Background(), config, outcome, runSetup)
+	session, err := analysisrun.Prepare(ctx, config, outcome, runSetup)
 	if err != nil {
 		return tui.Plan{}, err
 	}
@@ -336,11 +344,11 @@ func (b backend) prepareVerify(options tui.Options) (tui.Plan, error) {
 		return tui.Plan{}, errors.New("the manifest cannot be read")
 	}
 	plan := localHomePlan("Verify hashes", "Hash the files of "+b.config.Target+" again and compare them with "+path+". Nothing is written.", func(ctx context.Context) (tui.Result, error) {
-		manifest, err := os.ReadFile(path)
+		manifest, err := readManifest(path)
 		if err != nil {
 			return tui.Result{}, errors.New("the manifest cannot be read")
 		}
-		differences, checked, err := forensics.Verify(b.config.Target, manifest)
+		differences, checked, err := forensics.VerifyContext(ctx, b.config.Target, manifest)
 		if err != nil {
 			return tui.Result{}, err
 		}
@@ -355,13 +363,19 @@ func (b backend) prepareVerify(options tui.Options) (tui.Plan, error) {
 		}
 		fmt.Fprintf(&report, "\nChecked %d files. %d are not as the manifest says.\n\n", checked, changed)
 		report.WriteString("This compares the files with this manifest. Compare the SHA-256 of the manifest itself with the one you wrote down when it was made.\n")
-		return tui.Result{Complete: changed == 0, Report: report.String()}, nil
+		return tui.Result{Complete: checked > 0 && changed == 0, Report: report.String()}, nil
 	})
 	plan.ConsentText = "Read the evidence folder and the manifest. Nothing is written and no AI provider is used."
 	return plan, nil
 }
 
 func localHomePlan(title, summary string, run func(context.Context) (tui.Result, error)) tui.Plan {
+	return homePlan(title, summary, func(ctx context.Context, _ func(string)) (tui.Result, error) {
+		return run(ctx)
+	})
+}
+
+func homePlan(title, summary string, run tui.Runner) tui.Plan {
 	var confirmed, started atomic.Bool
 	return tui.Plan{Title: title, Local: true, ConsentText: "Read local evidence and write the described output. No AI provider is used.", Summary: summary, Preview: summary, Confirm: func() { confirmed.Store(true) }, Run: func(ctx context.Context, step func(string)) (tui.Result, error) {
 		if !confirmed.Load() {
@@ -373,7 +387,7 @@ func localHomePlan(title, summary string, run func(context.Context) (tui.Result,
 		if !started.CompareAndSwap(false, true) {
 			return tui.Result{}, errors.New("this plan has already run")
 		}
-		return run(ctx)
+		return run(ctx, step)
 	}}
 }
 
@@ -383,7 +397,7 @@ func (b backend) prepareLab(now time.Time) (tui.Plan, error) {
 	base := filepath.Join(b.config.OutputBase, "lab-"+now.UTC().Format("20060102-150405"))
 	summary := "Build a Debian server (web01) and an attacker in Docker, on a network with no way out. Run a fixed attack on web01 only, " +
 		"copy its logs, files and traffic to " + base + ", read them with forensics and detect, and score what was found. Needs Docker."
-	return localHomePlan("Attack lab", summary, func(ctx context.Context) (tui.Result, error) {
+	plan := localHomePlan("Attack lab", summary, func(ctx context.Context) (tui.Result, error) {
 		var out strings.Builder
 		env := environment{stdout: &out, stderr: io.Discard, now: b.config.Now, dockerRunner: b.env.dockerRunner}
 		score, err := labRun(ctx, env, base, false, now)
@@ -391,5 +405,8 @@ func (b backend) prepareLab(now time.Time) (tui.Plan, error) {
 			return tui.Result{}, err
 		}
 		return tui.Result{Complete: len(score.Missed) == 0, SavedTo: base, Report: score.Markdown() + "\n## Run\n\n```\n" + out.String() + "```\n"}, nil
-	}), nil
+	})
+	plan.Local = false
+	plan.ConsentText = "Docker may download images and packages while building the lab. The exercise runs on its own isolated network."
+	return plan, nil
 }

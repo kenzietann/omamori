@@ -1,0 +1,25 @@
+{
+  "Event": {
+    "uuid": "b5206bdf-f2b2-4ef4-a77a-404b8f431095",
+    "info": "Synthetic sensor indicators",
+    "Orgc": {
+      "name": "Omamori fixture"
+    },
+    "Attribute": [
+      {
+        "uuid": "22806e90-a782-4985-862e-3e6e38dc2649",
+        "type": "sha256",
+        "value": "e8dfffed5679f33a33d46b324ce72d74a9ac141eb7b8ca3d0835f6793676da53",
+        "to_ids": true,
+        "timestamp": "1736640000"
+      },
+      {
+        "uuid": "624796ac-fe22-4485-a57b-00521c33c44f",
+        "type": "ip-dst",
+        "value": "198.51.100.24",
+        "to_ids": true,
+        "timestamp": "1736640000"
+      }
+    ]
+  }
+}

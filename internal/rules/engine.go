@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"context"
 	"slices"
 	"sort"
 	"strings"
@@ -32,6 +33,38 @@ type Alert struct {
 	Parts  []*Alert
 
 	order int
+	// While evaluating nested rules, retain the bounds of each extension of this burst.
+	history []burstPoint
+	// Extent of the reconstructed count burst for streaming deduplication.
+	// User-visible evidence always retains its original onset bounds.
+	streamBurstEnd time.Time
+}
+
+type burstPoint struct {
+	order, events, values int
+	last                  time.Time
+}
+
+func (alert *Alert) recordPoint(order int) {
+	alert.history = append(alert.history, burstPoint{order, len(alert.Events), len(alert.Values), alert.Last})
+}
+
+// atOrder returns the evidence that was available at this input event. Equal timestamps
+// still have a stable order. A count fires once and can grow after another rule uses it.
+func (alert *Alert) atOrder(order int) *Alert {
+	points := alert.history
+	if len(points) == 0 || points[len(points)-1].order <= order {
+		return alert
+	}
+	n := sort.Search(len(points), func(i int) bool { return points[i].order > order })
+	point := points[n-1] // callers only use an alert after it fired
+	frozen := *alert
+	frozen.Last = point.last
+	frozen.Count -= len(points) - n
+	frozen.Events = frozen.Events[:point.events:point.events]
+	frozen.Values = frozen.Values[:point.values:point.values]
+	frozen.history = nil
+	return &frozen
 }
 
 type Result struct {
@@ -76,7 +109,45 @@ func (alert *Alert) addEvents(events []event.Event) {
 }
 
 func (set Set) Evaluate(events []event.Event) Result {
-	hits, cut := set.evaluate(events)
+	result, _ := set.EvaluateContext(context.Background(), events)
+	return result
+}
+
+func (set Set) EvaluateContext(ctx context.Context, events []event.Event) (Result, error) {
+	return set.results(ctx, events, false)
+}
+
+// EvaluateTriggers returns the evidence available when each threshold first fired.
+// Indexes refer to the supplied events after a stable time sort.
+func (set Set) EvaluateTriggers(ctx context.Context, events []event.Event) (Result, error) {
+	return set.results(ctx, events, true)
+}
+
+func (alert *Alert) TriggerIndex() int { return alert.order }
+
+// ThresholdEnd returns the last hit of the reconstructed count burst. It is
+// only set by EvaluateTriggers and does not change the evidence at the onset.
+func (alert *Alert) ThresholdEnd() time.Time { return alert.streamBurstEnd }
+
+// Candidate identifies observations that any base rule can consume. Correlation
+// history only needs these records, while all host records remain searchable.
+func (set Set) Candidate(e event.Event) bool {
+	for _, r := range set.rules {
+		if r.detection != nil && r.fitsSource(e) && r.detection.match(e) {
+			return true
+		}
+	}
+	return false
+}
+
+func (set Set) results(ctx context.Context, events []event.Event, onsets bool) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	hits, cut := set.evaluate(ctx, events, onsets)
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 
 	var result Result
 	result.Cut = cut
@@ -88,10 +159,10 @@ func (set Set) Evaluate(events []event.Event) Result {
 	}
 	sort.SliceStable(result.Alerts, func(first, second int) bool { return result.Alerts[first].order < result.Alerts[second].order })
 
-	return result
+	return result, ctx.Err()
 }
 
-func (set Set) evaluate(events []event.Event) (map[*Rule][]*Alert, []string) {
+func (set Set) evaluate(ctx context.Context, events []event.Event, onsets bool) (map[*Rule][]*Alert, []string) {
 	sorted := make([]event.Event, len(events))
 	copy(sorted, events)
 	event.Sort(sorted)
@@ -99,11 +170,14 @@ func (set Set) evaluate(events []event.Event) (map[*Rule][]*Alert, []string) {
 	hits := make(map[*Rule][]*Alert, len(set.rules))
 	var cut []string
 	for _, rule := range set.ordered {
+		if ctx.Err() != nil {
+			return nil, nil
+		}
 		var found []*Alert
 		if rule.detection != nil {
-			found = rule.detect(sorted)
+			found = rule.detect(ctx, sorted)
 		} else {
-			found = rule.correlate(set.merge(rule, hits))
+			found = rule.correlate(ctx, set.merge(rule, hits), set.referenced[rule] || onsets)
 		}
 		if len(found) > maxHits {
 			found = found[:maxHits]
@@ -111,13 +185,30 @@ func (set Set) evaluate(events []event.Event) (map[*Rule][]*Alert, []string) {
 		}
 		hits[rule] = found
 	}
+	for rule, found := range hits {
+		if rule.correlation == nil {
+			continue
+		}
+		for i, hit := range found {
+			if onsets {
+				found[i] = hit.atOrder(hit.order)
+				if rule.correlation.kind == eventCount || rule.correlation.kind == valueCount {
+					found[i].streamBurstEnd = hit.Last
+				}
+			}
+			hit.history = nil
+		}
+	}
 
 	return hits, cut
 }
 
-func (rule *Rule) detect(sorted []event.Event) []*Alert {
+func (rule *Rule) detect(ctx context.Context, sorted []event.Event) []*Alert {
 	var found []*Alert
 	for index, candidate := range sorted {
+		if index%256 == 0 && ctx.Err() != nil {
+			return nil
+		}
 		if !rule.fitsSource(candidate) || !rule.detection.match(candidate) {
 			continue
 		}
@@ -188,11 +279,25 @@ func (rule *Rule) groupOf(current step) (key string, group []Pair, complete bool
 	return builder.String(), group, true
 }
 
-func (rule *Rule) correlate(steps []step) []*Alert {
+// An implicit grouping field (such as host on a burst counted by IP) must still
+// agree across the evidence when the next stage consumes the burst.
+func (rule *Rule) stillInGroup(hit, snapshot *Alert, index int, group []Pair) bool {
+	if len(hit.history) == 0 || len(group) == 0 {
+		return true
+	}
+	_, actual, complete := rule.groupOf(step{snapshot, index})
+	return complete && slices.Equal(actual, group)
+}
+
+func (rule *Rule) correlate(ctx context.Context, steps []step, keepHistory bool) []*Alert {
 	groups := map[string]*groupState{}
 	var found []*Alert
-	for _, current := range steps {
-		key, group, complete := rule.groupOf(current)
+	for index, current := range steps {
+		if index%256 == 0 && ctx.Err() != nil {
+			return nil
+		}
+		whenFired := current.hit.atOrder(current.hit.order)
+		key, group, complete := rule.groupOf(step{whenFired, current.index})
 		if !complete {
 			continue
 		}
@@ -205,7 +310,7 @@ func (rule *Rule) correlate(steps []step) []*Alert {
 		var fired *Alert
 		switch rule.correlation.kind {
 		case eventCount, valueCount:
-			fired = rule.count(state, current.hit)
+			fired = rule.count(state, whenFired, keepHistory)
 		case temporal:
 			fired = rule.together(state, current)
 		default:
@@ -223,12 +328,12 @@ type groupState struct {
 	group  []Pair
 	window []*Alert
 	burst  *Alert
-	values map[string]bool
+	values map[string]int
 	latest []*Alert
 	chains [][]*Alert
 }
 
-func (rule *Rule) count(state *groupState, hit *Alert) *Alert {
+func (rule *Rule) count(state *groupState, hit *Alert, keepHistory bool) *Alert {
 	settings := rule.correlation
 	value := ""
 	if settings.kind == valueCount {
@@ -240,12 +345,18 @@ func (rule *Rule) count(state *groupState, hit *Alert) *Alert {
 
 	if state.burst != nil {
 		if hit.Time.Sub(state.burst.Last) <= settings.timespan {
+			if keepHistory && len(state.burst.history) == 0 {
+				state.burst.recordPoint(state.burst.order)
+			}
 			state.burst.Count++
 			state.burst.Last = hit.Last
 			state.burst.addEvents(hit.Events)
-			if settings.kind == valueCount && !state.values[value] && len(state.burst.Values) < maxValuesIn {
-				state.values[value] = true
+			if settings.kind == valueCount && state.values[value] == 0 && len(state.burst.Values) < maxValuesIn {
+				state.values[value] = 1
 				state.burst.Values = append(state.burst.Values, value)
+			}
+			if keepHistory {
+				state.burst.recordPoint(hit.order)
 			}
 
 			return nil
@@ -254,53 +365,65 @@ func (rule *Rule) count(state *groupState, hit *Alert) *Alert {
 	}
 
 	state.window = append(state.window, hit)
+	if settings.kind == valueCount {
+		if state.values == nil {
+			state.values = map[string]int{}
+		}
+		state.values[value]++
+	}
 	for hit.Time.Sub(state.window[0].Time) > settings.timespan {
+		if settings.kind == valueCount {
+			expired, _ := state.window[0].field(settings.field)
+			state.values[expired]--
+			if state.values[expired] == 0 {
+				delete(state.values, expired)
+			}
+		}
+		state.window[0] = nil
 		state.window = state.window[1:]
 	}
 
 	reached := len(state.window)
-	var values []string
 	if settings.kind == valueCount {
-		seen := map[string]bool{}
-		for _, earlier := range state.window {
-			text, _ := earlier.field(settings.field)
-			if !seen[text] {
-				seen[text] = true
-				values = append(values, text)
-			}
-		}
-		reached = len(values)
-		state.values = seen
+		reached = len(state.values)
 	}
 	if reached < settings.threshold {
 		return nil
 	}
-	if len(values) > maxValuesIn {
-		values = values[:maxValuesIn]
-	}
-
 	alert := &Alert{
 		Rule: rule, Time: hit.Time, First: state.window[0].First, Last: hit.Last,
-		Group: state.group, Count: len(state.window), Values: values, order: hit.order,
+		Group: state.group, Count: len(state.window), order: hit.order,
 	}
+	clear(state.values)
 	for _, earlier := range state.window {
 		alert.addEvents(earlier.Events)
+		if settings.kind == valueCount && len(alert.Values) < maxValuesIn {
+			text, _ := earlier.field(settings.field)
+			if state.values[text] == 0 {
+				state.values[text] = 1
+				alert.Values = append(alert.Values, text)
+			}
+		}
 	}
 	state.burst = alert
+	state.window = nil
 
 	return alert
 }
 
 func (rule *Rule) together(state *groupState, current step) *Alert {
 	state.latest[current.index] = current.hit
-	for _, earlier := range state.latest {
-		if earlier == nil || current.hit.Time.Sub(earlier.Last) > rule.correlation.timespan {
+	parts := make([]*Alert, len(state.latest))
+	for i, earlier := range state.latest {
+		if earlier == nil {
+			return nil
+		}
+		parts[i] = earlier.atOrder(current.hit.order)
+		if current.hit.Time.Sub(parts[i].Last) > rule.correlation.timespan || !rule.stillInGroup(earlier, parts[i], i, state.group) {
 			return nil
 		}
 	}
 
-	parts := make([]*Alert, len(state.latest))
-	copy(parts, state.latest)
 	sort.SliceStable(parts, func(first, second int) bool { return parts[first].order < parts[second].order })
 	state.latest = make([]*Alert, len(parts))
 
@@ -324,17 +447,23 @@ func (rule *Rule) inOrder(state *groupState, current step) *Alert {
 		return nil
 	}
 	previous := before[len(before)-1]
-	if current.hit.order <= previous.order || current.hit.Time.Sub(previous.Last) > rule.correlation.timespan {
+	if current.hit.order <= previous.order {
+		return nil
+	}
+	observed := previous.atOrder(current.hit.order - 1)
+	if current.hit.Time.Sub(observed.Last) > rule.correlation.timespan || !rule.stillInGroup(previous, observed, current.index-1, state.group) {
 		return nil
 	}
 
 	chain := append(append([]*Alert{}, before...), current.hit)
+	chain[len(before)-1] = observed
 	if current.index < last {
 		state.chains[current.index] = chain
 
 		return nil
 	}
 	state.chains = nil
+	chain[last] = current.hit.atOrder(current.hit.order)
 
 	return rule.joined(state.group, chain)
 }

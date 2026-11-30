@@ -153,6 +153,9 @@ func (c *collector) walk(folder string, state *scanner) error {
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 
 	for _, entry := range entries {
+		if err := c.ctx.Err(); err != nil {
+			return err
+		}
 		if state.full {
 			return nil
 		}
@@ -210,11 +213,14 @@ func (c *collector) scanFile(name string, state *scanner) error {
 	}
 
 	hasher := sha256.New()
-	tee := io.TeeReader(file, hasher)
+	tee := io.TeeReader(intake.ReaderWithContext(c.ctx, file), hasher)
 	data, err := io.ReadAll(io.LimitReader(tee, filerules.MaxScanBytes))
 	note := ""
 	if err == nil {
 		_, err = io.Copy(io.Discard, tee)
+	}
+	if ctxErr := c.ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
 	if err != nil {
 		note = "could not be read to its end"

@@ -1,0 +1,27 @@
+{
+  "type": "bundle",
+  "id": "bundle--c0951cc7-41ad-46ac-a56c-b75ae3ff8966",
+  "objects": [
+    {
+      "type": "identity",
+      "spec_version": "2.1",
+      "id": "identity--3249f121-69ea-476b-af92-4a34abef9916",
+      "name": "Omamori fixture",
+      "identity_class": "organization",
+      "created": "2025-01-12T00:00:00Z",
+      "modified": "2025-01-12T00:00:00Z"
+    },
+    {
+      "type": "indicator",
+      "spec_version": "2.1",
+      "id": "indicator--eba318ea-9bf1-4b16-ac22-f70d90604684",
+      "created_by_ref": "identity--3249f121-69ea-476b-af92-4a34abef9916",
+      "created": "2025-01-12T00:00:00Z",
+      "modified": "2025-01-12T00:00:00Z",
+      "pattern_type": "stix",
+      "valid_from": "2025-01-12T00:00:00Z",
+      "valid_until": "2030-01-12T00:00:00Z",
+      "pattern": "[file:hashes.'SHA-256' = 'e8dfffed5679f33a33d46b324ce72d74a9ac141eb7b8ca3d0835f6793676da53']"
+    }
+  ]
+}

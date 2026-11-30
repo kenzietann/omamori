@@ -9,6 +9,7 @@
 package rules
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -40,12 +41,13 @@ var (
 var levels = []string{"informational", "low", "medium", "high", "critical"}
 
 type Rule struct {
-	Name        string
-	ID          string
-	Title       string
-	Description string
-	Level       string
-	Tags        []string
+	SourceDigest string
+	Name         string
+	ID           string
+	Title        string
+	Description  string
+	Level        string
+	Tags         []string
 	// LogSource holds the product, service and category that an event must have. Empty fits every event.
 	// A value with "|" holds choices: "linux|macos" fits both products.
 	LogSource map[string]string
@@ -86,10 +88,11 @@ type testDocument struct {
 }
 
 type Set struct {
-	rules   []*Rule
-	byName  map[string]*Rule
-	ordered []*Rule
-	quiet   map[*Rule]bool
+	rules      []*Rule
+	byName     map[string]*Rule
+	ordered    []*Rule
+	quiet      map[*Rule]bool
+	referenced map[*Rule]bool
 }
 
 func (set Set) Rules() []*Rule { return set.rules }
@@ -100,6 +103,7 @@ func Parse(data []byte, file string) ([]*Rule, error) {
 	}
 
 	decoder := yaml.NewDecoder(strings.NewReader(string(data)))
+	sourceDigest := fmt.Sprintf("%x", sha256.Sum256(data))
 	var parsed []*Rule
 	for {
 		var doc document
@@ -115,6 +119,7 @@ func Parse(data []byte, file string) ([]*Rule, error) {
 		if err != nil {
 			return nil, err
 		}
+		rule.SourceDigest = sourceDigest
 		parsed = append(parsed, rule)
 	}
 
@@ -251,7 +256,7 @@ func parseFS(system fs.FS) ([]*Rule, error) {
 }
 
 func NewSet(parsed []*Rule) (Set, error) {
-	set := Set{byName: map[string]*Rule{}, quiet: map[*Rule]bool{}}
+	set := Set{byName: map[string]*Rule{}, quiet: map[*Rule]bool{}, referenced: map[*Rule]bool{}}
 	for _, rule := range parsed {
 		if err := set.add(rule); err != nil {
 			return Set{}, err
@@ -315,6 +320,7 @@ func (set *Set) link() error {
 					return fmt.Errorf("%w: rule %q refers to the same rule through different names", ErrInvalid, truncate(rule.Title, 60))
 				}
 				referenced[target] = true
+				set.referenced[target] = true
 				if err := visit(target); err != nil {
 					return err
 				}
@@ -428,3 +434,34 @@ func Match(name, id, title, description, level string, tags []string, logSource 
 
 	return build(doc, "generated")
 }
+
+// ReviewedNativeRule accepts a single, named detection with passing positive
+// and negative examples. Activation is a separate operator action.
+func ReviewedNativeRule(data []byte) (*Rule, error) {
+	parsed, err := Parse(data, "rule.yml")
+	if err != nil {
+		return nil, err
+	}
+	if len(parsed) != 1 || parsed[0].detection == nil || !nativeRuleName.MatchString(parsed[0].Name) {
+		return nil, errors.New("choose one named event detection rule (letters, digits, hyphens and underscores)")
+	}
+	r := parsed[0]
+	var positive, negative bool
+	for _, tc := range r.tests {
+		if len(tc.Events) == 0 {
+			continue
+		}
+		if tc.Alerts == 0 {
+			negative = true
+		} else if tc.Alerts > 0 {
+			positive = true
+		}
+	}
+	if !positive || !negative {
+		return nil, errors.New("the rule needs positive and negative test cases before activation")
+	}
+	_, err = NewSet(parsed)
+	return r, err
+}
+
+var nativeRuleName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)

@@ -1,0 +1,37 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "synthetic-demo",
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Class": "os-pkgs",
+      "Target": "host-a",
+      "Vulnerabilities": [
+        {
+          "PkgName": "other",
+          "VulnerabilityID": "CVE-2024-9876",
+          "Severity": "LOW"
+        },
+        {
+          "PkgName": "sample",
+          "VulnerabilityID": "CVE-2025-4567",
+          "InstalledVersion": "1.0",
+          "FixedVersion": "1.1",
+          "Severity": "HIGH"
+        }
+      ],
+      "Type": "debian",
+      "Packages": [
+        {
+          "Name": "other",
+          "Version": "2.0"
+        },
+        {
+          "Name": "sample",
+          "Version": "1.0"
+        }
+      ]
+    }
+  ],
+  "CreatedAt": "2026-11-17T09:00:00Z"
+}

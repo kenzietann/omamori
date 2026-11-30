@@ -313,7 +313,66 @@ func TestValueCount(t *testing.T) {
 	}
 }
 
+func TestValueCountExpiresIndividualOccurrences(t *testing.T) {
+	set := mustSet(t, base+"title: Spray\nname: spray\ncorrelation: {type: value_count, rules: [fail], timespan: 60s, condition: {gte: 3, field: user}}")
+	log := func(second int, user string) event.Event { return at(second, "outcome", "failure", "user", user) }
+	events := []event.Event{log(0, "old"), log(30, "a"), log(31, "a"), log(90, "b"), log(91, "c")}
+	alerts := set.Evaluate(events).Alerts
+	if len(alerts) != 1 || !alerts[0].Time.Equal(events[4].Time) || alerts[0].Count != 3 || strings.Join(alerts[0].Values, ",") != "a,b,c" {
+		t.Fatalf("expected one hit for a,b,c in the final window, got %+v", alerts)
+	}
+}
+
 const sequenceRules = countRule + "\n---\ntitle: Takeover\nname: takeover\nlevel: critical\ncorrelation: {type: temporal_ordered, rules: [burst, ok], group-by: [src_ip], timespan: 60s}"
+
+func TestSequenceUsesOnlyEvidenceAvailableAtCompletion(t *testing.T) {
+	for _, kind := range []string{"temporal_ordered", "temporal"} {
+		t.Run(kind, func(t *testing.T) {
+			set := mustSet(t, strings.Replace(sequenceRules, "temporal_ordered", kind, 1))
+			events := failures("1.1.1.1", "root", 0, 5, 1)
+			before := at(10, "outcome", "failure", "src_ip", "1.1.1.1")
+			before.Ref = "before"
+			success := at(10, "outcome", "success", "src_ip", "1.1.1.1")
+			after := before
+			after.Ref = "after"
+			events = append(events, before, success, after, at(12, "outcome", "failure", "src_ip", "1.1.1.1"))
+			var burst, chain *Alert
+			for _, hit := range set.Evaluate(events).Alerts {
+				switch hit.Rule.Name {
+				case "burst":
+					burst = hit
+				case "takeover":
+					chain = hit
+				}
+			}
+			if burst == nil || burst.Count != 8 || !burst.Last.Equal(events[8].Time) {
+				t.Fatalf("expected the full eight-failure burst, got %+v", burst)
+			}
+			if chain == nil || chain.Count != 7 || !chain.Last.Equal(success.Time) || len(chain.Parts) != 2 {
+				t.Fatalf("expected six preceding failures and the success, got %+v", chain)
+			}
+			prior := chain.Parts[0]
+			if prior.Count != 6 || len(prior.Events) != 6 || prior.Events[5].Ref != "before" || !prior.Last.Equal(before.Time) {
+				t.Fatalf("incorrect burst at the time of success: %+v", prior)
+			}
+		})
+	}
+}
+
+func TestLaterBurstExtensionCannotBringAnExpiredStepBackInTime(t *testing.T) {
+	events := failures("1.1.1.1", "root", 0, 5, 1)
+	events = append(events, at(20, "outcome", "success", "src_ip", "1.1.1.1"),
+		at(25, "outcome", "failure", "src_ip", "1.1.1.1"))
+	for _, kind := range []string{"temporal_ordered", "temporal"} {
+		text := strings.Replace(sequenceRules, "type: temporal_ordered, rules: [burst, ok], group-by: [src_ip], timespan: 60s",
+			"type: "+kind+", rules: [burst, ok], group-by: [src_ip], timespan: 10s", 1)
+		for _, alert := range mustSet(t, text).Evaluate(events).Alerts {
+			if alert.Rule.Name == "takeover" {
+				t.Fatalf("%s used a later failure to correlate an earlier success", kind)
+			}
+		}
+	}
+}
 
 func TestOrderedSequence(t *testing.T) {
 	set := mustSet(t, sequenceRules)

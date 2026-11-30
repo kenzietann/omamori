@@ -28,6 +28,7 @@ var keyMessages = map[string]tea.KeyMsg{
 	"c":         {Type: tea.KeyRunes, Runes: []rune{'c'}},
 	"m":         {Type: tea.KeyRunes, Runes: []rune{'m'}},
 	"d":         {Type: tea.KeyRunes, Runes: []rune{'d'}},
+	"r":         {Type: tea.KeyRunes, Runes: []rune{'r'}},
 	"ctrl+c":    {Type: tea.KeyCtrlC},
 	"q":         {Type: tea.KeyRunes, Runes: []rune{'q'}},
 	"b":         {Type: tea.KeyRunes, Runes: []rune{'b'}},
@@ -248,6 +249,7 @@ func newModel(target string, runner Runner) Model {
 func beginRun(t testing.TB, model Model) (Model, tea.Cmd) {
 	t.Helper()
 
+	model = menuAt(model, "")
 	var command tea.Cmd
 	for range 6 {
 		model, command = press(t, model, "enter")
@@ -270,7 +272,7 @@ func startedRun(t testing.TB, runner Runner) (Model, tea.Cmd) {
 }
 
 func TestHomeMenuMovesAndGoesAroundTheEnds(t *testing.T) {
-	last := len(menuItems) - 1
+	last := len(workspaces) - 1
 	downs := func(count int) []string { return slices.Repeat([]string{"down"}, count) }
 	testCases := []struct {
 		name       string
@@ -319,13 +321,13 @@ func pressAll(t testing.TB, model Model, keys ...string) (Model, tea.Cmd) {
 func TestHomeChoices(t *testing.T) {
 	model := newModel("/work/project", finishedRunner("r", true))
 
-	taskB, command := pressAll(t, model, "down", "enter")
+	taskB, command := press(t, menuAt(model, TaskTriage), "enter")
 	if taskB.step != stepProvider || command != nil || taskB.task != TaskTriage {
 		t.Errorf("Task B: step = %d, task = %q, the provider choice must start", taskB.step, taskB.task)
 	}
 
 	notReady := &fakeBackend{choices: []Choice{localChoice}, taskReadyErr: errors.New("Task B needs the log file auth.log in the target folder.")}
-	blocked, _ := pressAll(t, newModelWith("/work/project", notReady, Defaults{}), "down", "enter")
+	blocked, _ := pressAll(t, menuAt(newModelWith("/work/project", notReady, Defaults{}), TaskTriage), "enter")
 	if blocked.step != stepMenu || !strings.Contains(blocked.View(), "Task B needs the log file auth.log") || len(notReady.taskChecks) != 1 || notReady.taskChecks[0] != TaskTriage {
 		t.Errorf("a task that is not ready: step = %d, checks = %q, view:\n%s", blocked.step, notReady.taskChecks, blocked.View())
 	}
@@ -333,7 +335,7 @@ func TestHomeChoices(t *testing.T) {
 	if moved.notice != "" {
 		t.Error("the notice stayed after moving")
 	}
-	if _, command := pressAll(t, newModelWith("/work/project", notReady, Defaults{}), "enter"); command != nil {
+	if _, command := pressAll(t, exposureMenuWith("/work/project", notReady, Defaults{}), "enter"); command != nil {
 		t.Error("Task A asked if the log is there")
 	}
 	if len(notReady.taskChecks) != 1 {
@@ -354,7 +356,7 @@ func TestNoTargetOrNoBackendStartsNothing(t *testing.T) {
 	}
 
 	for name, model := range map[string]Model{"no target": newModel("", counting), "no backend": New("/work/project", nil, Defaults{})} {
-		after, command := press(t, model, "enter")
+		after, command := press(t, menuAt(model, ""), "enter")
 
 		if after.screen != homeScreen || command != nil || after.notice == "" || calls != 0 {
 			t.Errorf("%s: screen = %d, notice = %q, calls = %d", name, after.screen, after.notice, calls)

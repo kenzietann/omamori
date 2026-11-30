@@ -229,11 +229,11 @@ func BuildSnapshot(outcome detect.Outcome) (Snapshot, error) {
 
 func stamp(moment time.Time) string { return moment.UTC().Format(time.RFC3339Nano) }
 
-func SampleEvidence(events []event.Event) []event.Event {
+func SampleEvidence[T any](events []T) []T {
 	if len(events) <= MaxEvidence {
 		return events
 	}
-	selected := make([]event.Event, 0, MaxEvidence)
+	selected := make([]T, 0, MaxEvidence)
 	for index := 0; index < MaxEvidence; index++ {
 		selected = append(selected, events[index*(len(events)-1)/(MaxEvidence-1)])
 	}

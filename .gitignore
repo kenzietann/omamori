@@ -34,3 +34,10 @@ tests/node_modules/
 
 # Release archives made by scripts/release.sh
 dist/
+
+# Native executable built from this checkout
+/omamori
+
+# Build output of the attack lab apps (Maven, Gradle)
+testdata/applab/*/target/
+testdata/applab/*/build/

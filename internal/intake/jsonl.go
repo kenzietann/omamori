@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kenzietann/omamori/internal/assets"
 	"github.com/kenzietann/omamori/internal/event"
+	"github.com/kenzietann/omamori/internal/indicators"
 )
 
 const (
@@ -268,6 +270,11 @@ func flatten(prefix string, object map[string]any, fields map[string]string, dep
 		}
 
 		name = event.Canonical(limit(name, 200))
+		// Only the configured lists can populate these fields on a normalized event.
+		switch name {
+		case assets.Field, assets.SourceField, assets.DestField, indicators.Field, indicators.TypeField, indicators.WhereField, indicators.SourceField, indicators.ExpiryField, indicators.IDField:
+			continue
+		}
 		if _, taken := fields[name]; taken || !clean(name) {
 			continue
 		}

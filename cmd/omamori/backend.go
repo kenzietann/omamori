@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/kenzietann/omamori/internal/appconfig"
@@ -14,10 +15,12 @@ import (
 const keyActionWait = 15 * time.Second
 
 type backend struct {
-	config       taskrun.Config
-	env          environment
-	settingsPath string
-	log          string
+	defenderSession   *sessionDefender
+	defenderTransport http.RoundTripper
+	config            taskrun.Config
+	env               environment
+	settingsPath      string
+	log               string
 	// recording is what a replay plays back. Without it, there is no replay.
 	recording *replay.Recording
 }
@@ -91,11 +94,50 @@ func (backend backend) ReasoningChoices(providerID, model string) []tui.Reasonin
 }
 
 func (backend backend) Prepare(setup tui.Setup) (tui.Plan, error) {
+	return backend.PrepareContext(context.Background(), setup)
+}
+
+func (backend backend) PrepareContext(ctx context.Context, setup tui.Setup) (tui.Plan, error) {
+	if err := ctx.Err(); err != nil {
+		return tui.Plan{}, err
+	}
 	switch setup.Task {
+	case tui.TaskPatch:
+		return backend.preparePatch(setup.Options.Patch)
+	case tui.TaskToolReview:
+		return backend.prepareToolReview(setup.Options)
+	case tui.TaskSavedHunts:
+		return backend.prepareSavedHunts(setup.Options)
+	case tui.TaskHashPivot:
+		return backend.prepareHashPivot(setup.Options)
+	case tui.TaskHunt:
+		return backend.prepareHunt(setup.Options)
 	case tui.TaskDetect, tui.TaskAnalyze, tui.TaskForensics, tui.TaskForensicsAnalyze, tui.TaskStored, tui.TaskDemo, tui.TaskDashboard, tui.TaskVerify, tui.TaskLab:
-		return backend.prepareHome(setup)
+		return backend.prepareHome(ctx, setup)
+	case tui.TaskHostRules:
+		return backend.prepareHostRules(setup.Options)
+	case tui.TaskHostAIConfig:
+		return backend.prepareAIWatchSettings(setup.Options.AIWatch)
+	case tui.TaskHostReview:
+		return backend.prepareHostReview(ctx, setup)
+	case tui.TaskHostSIEM:
+		return backend.prepareHost(setup.Options)
+	case tui.TaskWatch:
+		return backend.prepareWatch(setup.Options)
+	case tui.TaskKEV:
+		return backend.prepareCatalog(setup)
+	case tui.TaskContainment:
+		return backend.prepareContainment(setup.Options.Defender)
+	case tui.TaskCoverage:
+		return backend.prepareCoverage(setup.Options)
+	case tui.TaskResponse:
+		return backend.prepareResponse(setup.Options)
 	case tui.TaskRuleDraft:
-		return backend.prepareRuleDraft(setup)
+		return backend.prepareRuleDraft(ctx, setup)
+	case "", tui.TaskTriage:
+		// Exposure and SSH triage share a provider-backed task session.
+	default:
+		return tui.Plan{}, errors.New("unknown TUI task")
 	}
 	prepared := taskrun.Setup{ProviderID: setup.ProviderID, Model: setup.Model, Key: setup.Key, Reasoning: setup.Reasoning, Log: backend.log}
 	if setup.Task == tui.TaskTriage {

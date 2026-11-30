@@ -227,7 +227,7 @@ func TestSmallWindowsGetAOneLineHeader(t *testing.T) {
 		t.Error("a window that is exactly big enough did not get the wordmark")
 	}
 	notReady := &fakeBackend{choices: []Choice{localChoice}, taskReadyErr: errors.New("Task B needs a log file")}
-	withNotice, _ := pressAll(t, sized(newModelWith("/work/project", notReady, Defaults{}), wordmarkWidth(), minWordmarkHeight), "down", "enter")
+	withNotice, _ := pressAll(t, sized(menuAt(newModelWith("/work/project", notReady, Defaults{}), TaskTriage), wordmarkWidth(), minWordmarkHeight), "enter")
 	if lines := strings.Count(withNotice.View(), "\n") + 1; lines > minWordmarkHeight || !strings.Contains(withNotice.View(), "Task B needs a log file") || !strings.Contains(withNotice.View(), wordmarkRows[1]) {
 		t.Errorf("with a notice the menu has %d lines in a window of %d", lines, minWordmarkHeight)
 	}

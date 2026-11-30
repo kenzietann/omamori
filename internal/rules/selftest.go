@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"context"
 	"embed"
 	"fmt"
 	"io/fs"
@@ -60,7 +61,7 @@ func (set Set) runTests() error {
 			if err != nil {
 				return fmt.Errorf("%w: rule %q, test %q: %s", ErrInvalid, truncate(rule.Title, 60), truncate(name, 60), err)
 			}
-			hits, _ := set.evaluate(events)
+			hits, _ := set.evaluate(context.Background(), events, false)
 			if got := len(hits[rule]); got != test.Alerts {
 				return fmt.Errorf("%w: rule %q, test %q: it gives %d alerts, and the test expects %d",
 					ErrInvalid, truncate(rule.Title, 60), truncate(name, 60), got, test.Alerts)
@@ -99,4 +100,35 @@ func testEvents(raw []map[string]any) ([]event.Event, error) {
 	}
 
 	return events, nil
+}
+
+// NativeHost loads the packs applicable to a native source and checks their
+// embedded test cases. Network sensor and application packs stay in batch Detect.
+func NativeHost(source string, extra ...*Rule) (Set, error) {
+	names := []string{"ssh", "linux"} // Linux pack also declares shared sudo rules.
+	switch source {
+	case "macos":
+		names = append(names, "macos")
+	case "journal":
+	default:
+		return Set{}, ErrInvalid
+	}
+	var selected []*Rule
+	for _, name := range names {
+		data, err := builtinFiles.ReadFile("builtin/" + name + ".yml")
+		if err != nil {
+			return Set{}, err
+		}
+		parsed, err := Parse(data, name)
+		if err != nil {
+			return Set{}, err
+		}
+		for _, rule := range parsed {
+			if source == "macos" && rule.LogSource["product"] == "linux" {
+				continue
+			}
+			selected = append(selected, rule)
+		}
+	}
+	return NewSet(append(selected, extra...))
 }

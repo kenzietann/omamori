@@ -40,6 +40,9 @@ func (clean *cleaner) text(text string, limit int) string {
 }
 
 func (clean *cleaner) value(field, text string) string {
+	if v, ok := event.ObservableValue(field, text); ok {
+		return v
+	}
 	if canonical := event.Canonical(field); canonical == event.SourceIP || canonical == event.DestIP {
 		if address, err := netip.ParseAddr(text); err == nil && address.Zone() == "" {
 			return address.Unmap().String()

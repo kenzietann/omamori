@@ -2,6 +2,7 @@ package anthropicclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -102,13 +103,30 @@ func newClient(apiKey, model, baseURL string, timeout time.Duration) (*Client, e
 func (client *Client) String() string   { return "anthropicclient.Client{model: " + client.model + "}" }
 func (client *Client) GoString() string { return client.String() }
 
-func (client *Client) Send(ctx context.Context, request Request) (Response, error) {
+func (client *Client) params(request Request) (anthropic.MessageNewParams, error) {
 	params, err := buildParams(client.model, request)
 	if err != nil {
-		return Response{}, err
+		return params, err
 	}
 	if client.effort != "" {
 		params.OutputConfig.Effort = client.effort
+	}
+	return params, nil
+}
+
+func (client *Client) RequestBytes(request Request) (int, error) {
+	params, err := client.params(request)
+	if err != nil {
+		return 0, err
+	}
+	b, err := json.Marshal(params)
+	return len(b), err
+}
+
+func (client *Client) Send(ctx context.Context, request Request) (Response, error) {
+	params, err := client.params(request)
+	if err != nil {
+		return Response{}, err
 	}
 
 	message, err := client.api.Messages.New(ctx, params)
@@ -141,9 +159,13 @@ func buildParams(model string, request Request) (anthropic.MessageNewParams, err
 		return anthropic.MessageNewParams{}, err
 	}
 
+	limit, err := request.OutputLimit(maxOutputTokens)
+	if err != nil {
+		return anthropic.MessageNewParams{}, err
+	}
 	params := anthropic.MessageNewParams{
 		Model:     anthropic.Model(model),
-		MaxTokens: maxOutputTokens,
+		MaxTokens: int64(limit),
 		Messages:  messages,
 		Tools:     buildTools(request.Tools),
 		// Thinking is always on for this model, so only the effort is set, and it is set on purpose
@@ -238,14 +260,22 @@ func buildTools(tools []Tool) []anthropic.ToolUnionParam {
 }
 
 func parseResponse(message *anthropic.Message) (Response, error) {
+	var input, output *int64
+	if message.Usage.JSON.InputTokens.Valid() {
+		input = &message.Usage.InputTokens
+	}
+	if message.Usage.JSON.OutputTokens.Valid() {
+		output = &message.Usage.OutputTokens
+	}
+	u := wire.Measured(input, output, message.Usage.CacheCreationInputTokens, message.Usage.CacheReadInputTokens)
+	response := Response{Usage: u, TokensUsed: u.Total()}
 	switch message.StopReason {
 	case anthropic.StopReasonRefusal:
-		return Response{}, ErrRefused
+		return response, ErrRefused
 	case anthropic.StopReasonModelContextWindowExceeded:
-		return Response{}, ErrRejected
+		return response, ErrRejected
 	}
 
-	var response Response
 	var texts []string
 
 	for _, block := range message.Content {
@@ -258,11 +288,10 @@ func parseResponse(message *anthropic.Message) (Response, error) {
 	}
 
 	if message.StopReason == anthropic.StopReasonMaxTokens && len(response.ToolCalls) > 0 {
-		return Response{}, ErrBadResponse
+		return Response{Usage: u, TokensUsed: u.Total()}, ErrBadResponse
 	}
 
 	response.Text = strings.Join(texts, "\n\n")
-	response.TokensUsed = int(message.Usage.InputTokens + message.Usage.OutputTokens + message.Usage.CacheCreationInputTokens + message.Usage.CacheReadInputTokens)
 
 	return response, nil
 }

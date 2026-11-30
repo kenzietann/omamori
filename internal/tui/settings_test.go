@@ -20,7 +20,7 @@ func TestTheKeyStepSaysTheTruthAboutSaving(t *testing.T) {
 	} {
 		backend := &fakeBackend{choices: []Choice{plainChoice}, canSaveKeys: canSave}
 
-		model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+		model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 
 		if !strings.Contains(model.View(), want) {
 			t.Errorf("can save %v: the key step has no %q:\n%s", canSave, want, model.View())
@@ -49,7 +49,7 @@ func TestATypedKeyIsSavedOnlyAfterTheProviderAcceptedIt(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			testCase.backend.choices = []Choice{plainChoice}
-			model, _ := pressAll(t, newModelWith("/work/project", testCase.backend, Defaults{}), "enter", "enter")
+			model, _ := pressAll(t, exposureMenuWith("/work/project", testCase.backend, Defaults{}), "enter", "enter")
 			model = typeText(t, model, key)
 
 			model, _ = pressAll(t, model, "enter")
@@ -73,8 +73,8 @@ func TestATypedKeyIsSavedOnlyAfterTheProviderAcceptedIt(t *testing.T) {
 func TestAKeyThatIsNotTypedIsNeverSavedAgain(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{savedChoice, foundChoice}, canSaveKeys: true, models: []string{"m1"}}
 
-	pressAll(t, newModelWith("/work/project", backend, Defaults{ProviderID: "openai"}), "enter", "enter")
-	pressAll(t, newModelWith("/work/project", backend, Defaults{ProviderID: "found"}), "enter", "enter")
+	pressAll(t, exposureMenuWith("/work/project", backend, Defaults{ProviderID: "openai"}), "enter", "enter")
+	pressAll(t, exposureMenuWith("/work/project", backend, Defaults{ProviderID: "found"}), "enter", "enter")
 
 	if len(backend.savedKeys) != 0 {
 		t.Errorf("saved keys = %+v: a key from the environment or the store must not be written again", backend.savedKeys)
@@ -83,7 +83,7 @@ func TestAKeyThatIsNotTypedIsNeverSavedAgain(t *testing.T) {
 
 func TestASavedKeySkipsTheKeyStepAndIsShownInTheList(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{plainChoice, savedChoice}, models: []string{"gpt-x"}, preview: "p"}
-	model, _ := press(t, newModelWith("/work/project", backend, Defaults{}), "enter")
+	model, _ := press(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter")
 
 	if !strings.Contains(model.View(), "OpenAI   key saved in your Keychain") || model.providerCursor != 1 {
 		t.Errorf("cursor = %d:\n%s", model.providerCursor, model.View())
@@ -97,7 +97,7 @@ func TestASavedKeySkipsTheKeyStepAndIsShownInTheList(t *testing.T) {
 
 func TestAKeyTheProviderRejectsAsksForANewKey(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{savedChoice}, modelsErr: ErrKeyRejected, canSaveKeys: true, preview: "p"}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 
 	if model.step != stepKey || model.keyInput != nil || !strings.Contains(model.View(), "The provider rejected the key. Type a new key.") || !strings.Contains(model.View(), "API key (hidden):") {
 		t.Fatalf("step = %d:\n%s", model.step, model.View())
@@ -307,7 +307,7 @@ func TestTaskAGoesStraightToTheConsentScreenWithCompleteSavedChoices(t *testing.
 	backend := &fakeBackend{choices: []Choice{plainChoice, savedChoice}, preview: "FIRST REQUEST", runner: finishedRunner("r", true), reasoning: testLevels}
 	saved := Defaults{ProviderID: "openai", Model: "gpt-x", Reasoning: "high"}
 
-	model, _ := press(t, newModelWith("/work/project", backend, saved), "enter")
+	model, _ := press(t, exposureMenuWith("/work/project", backend, saved), "enter")
 
 	if model.step != stepConsent || len(backend.setups) != 1 || backend.setups[0] != (Setup{ProviderID: "openai", Model: "gpt-x", Reasoning: "high"}) {
 		t.Fatalf("step = %d, setups = %+v", model.step, backend.setups)
@@ -352,7 +352,7 @@ func TestTaskAUsesTheNormalStepsWhenTheSavedChoicesAreNotUsable(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			backend := &fakeBackend{choices: testCase.choices}
 
-			model, _ := press(t, newModelWith("/work/project", backend, testCase.defaults), "enter")
+			model, _ := press(t, exposureMenuWith("/work/project", backend, testCase.defaults), "enter")
 
 			if model.step != stepProvider || len(backend.setups) != 0 {
 				t.Errorf("step = %d, setups = %+v", model.step, backend.setups)
@@ -364,7 +364,7 @@ func TestTaskAUsesTheNormalStepsWhenTheSavedChoicesAreNotUsable(t *testing.T) {
 func TestSavedChoicesThatFailShowWhyAndPointToTheSettings(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{savedChoice}, prepareErr: errors.New("this reasoning level is not available for this model")}
 
-	model, command := press(t, newModelWith("/work/project", backend, Defaults{ProviderID: "openai", Model: "gpt-x", Reasoning: "max"}), "enter")
+	model, command := press(t, exposureMenuWith("/work/project", backend, Defaults{ProviderID: "openai", Model: "gpt-x", Reasoning: "max"}), "enter")
 
 	if model.step != stepMenu || command != nil || backend.confirmed != 0 {
 		t.Fatalf("step = %d", model.step)
@@ -378,7 +378,7 @@ func TestSavedChoicesThatFailShowWhyAndPointToTheSettings(t *testing.T) {
 
 func TestTheChoicesOfAConfirmedRunAreSavedForTheNextRun(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{savedChoice}, models: []string{"gpt-a", "gpt-b"}, preview: "p", runner: finishedRunner("r", true), reasoning: testLevels}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "down", "enter", "down", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "down", "enter", "down", "enter")
 
 	if len(backend.savedSettings) != 0 {
 		t.Fatalf("settings were saved before the user confirmed: %+v", backend.savedSettings)
@@ -398,7 +398,7 @@ func TestTheChoicesOfAConfirmedRunAreSavedForTheNextRun(t *testing.T) {
 
 func TestAFailureToSaveTheChoicesDoesNotStopTheRun(t *testing.T) {
 	backend := &fakeBackend{choices: []Choice{savedChoice}, models: []string{"gpt-a"}, preview: "p", runner: finishedRunner("r", true), saveSettingsErr: errors.New("disk full")}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter", "enter")
 
 	started, command := press(t, model, "enter")
 	finished := settle(started, command)
@@ -421,7 +421,7 @@ func FuzzSettings(f *testing.F) {
 			canSaveKeys: true, preview: level, runner: finishedRunner(level, true),
 		}
 		secret := "KEY-" + keyText
-		model := sized(newModelWith(level, backend, Defaults{ProviderID: "x", Model: modelText, Reasoning: level}), width%300, height%100)
+		model := sized(exposureMenuWith(level, backend, Defaults{ProviderID: "x", Model: modelText, Reasoning: level}), width%300, height%100)
 
 		var views []string
 		for _, keys := range [][]string{
@@ -458,7 +458,7 @@ func FuzzSettings(f *testing.F) {
 func TestATypedKeyThatIsRejectedIsWipedFromMemory(t *testing.T) {
 	const key = "sk-SECRET-wrong-key-123"
 	backend := &fakeBackend{choices: []Choice{plainChoice}, modelsErr: ErrKeyRejected}
-	model, _ := pressAll(t, newModelWith("/work/project", backend, Defaults{}), "enter", "enter")
+	model, _ := pressAll(t, exposureMenuWith("/work/project", backend, Defaults{}), "enter", "enter")
 	model = typeText(t, model, key)
 	held := model.keyInput
 

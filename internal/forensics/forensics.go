@@ -10,6 +10,8 @@
 package forensics
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -160,6 +162,7 @@ var patterns = []pattern{
 }
 
 type collector struct {
+	ctx     context.Context
 	root    *os.Root
 	options Options
 	result  Collection
@@ -171,6 +174,13 @@ type collector struct {
 }
 
 func Collect(folder string, options Options) (Collection, error) {
+	return collect(context.Background(), folder, options)
+}
+
+func collect(ctx context.Context, folder string, options Options) (Collection, error) {
+	if err := ctx.Err(); err != nil {
+		return Collection{}, err
+	}
 	if options.Location == nil || options.Year < 1970 || options.Year > 2200 {
 		return Collection{}, ErrInput
 	}
@@ -184,7 +194,7 @@ func Collect(folder string, options Options) (Collection, error) {
 	}
 	defer root.Close()
 
-	c := &collector{root: root, options: options, seen: map[string]bool{}, product: ProductLinux, patterns: patterns, scanFolders: scanFolders}
+	c := &collector{ctx: ctx, root: root, options: options, seen: map[string]bool{}, product: ProductLinux, patterns: patterns, scanFolders: scanFolders}
 	if isMac(root) {
 		c.product, c.patterns, c.scanFolders = ProductMacOS, macPatterns, macScanFolders
 	}
@@ -194,6 +204,9 @@ func Collect(folder string, options Options) (Collection, error) {
 		Entries: []Entry{}, Skipped: []string{},
 	}
 	for _, current := range c.patterns {
+		if err := ctx.Err(); err != nil {
+			return Collection{}, err
+		}
 		for _, name := range c.expand(current.glob) {
 			if c.seen[name] {
 				continue
@@ -231,6 +244,9 @@ func Collect(folder string, options Options) (Collection, error) {
 	sort.Strings(c.result.Manifest.Skipped)
 	c.result.Product = c.product
 	c.result.Host = c.hostName()
+	if err := ctx.Err(); err != nil {
+		return Collection{}, err
+	}
 
 	return c.result, nil
 }
@@ -280,6 +296,9 @@ func (c *collector) skip(name, reason string) {
 }
 
 func (c *collector) file(name string, found pattern) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
 	info, err := c.root.Lstat(name)
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
@@ -339,7 +358,7 @@ func (c *collector) read(reader io.Reader, info fs.FileInfo, name string, found 
 		return ErrTooBig
 	}
 	hasher := sha256.New()
-	tee := io.TeeReader(reader, hasher)
+	tee := io.TeeReader(intake.ReaderWithContext(c.ctx, reader), hasher)
 	entry := Entry{Path: name, Kind: found.kind, Mode: info.Mode().String(), Modified: info.ModTime().UTC().Format(time.RFC3339)}
 	before := len(c.result.Events)
 
@@ -374,6 +393,9 @@ func (c *collector) read(reader io.Reader, info fs.FileInfo, name string, found 
 	}
 	if _, err := io.Copy(io.Discard, tee); err != nil {
 		entry.Note = "could not be read to its end"
+	}
+	if err := c.ctx.Err(); err != nil {
+		return err
 	}
 	if len(c.result.Events) > maxEvents {
 		return ErrTooBig
@@ -463,10 +485,20 @@ type Difference struct {
 // Verify hashes the files of a manifest again and says which are different, missing or cannot be read.
 // Snapshot files are outside the evidence folder and are named as not checked.
 func Verify(folder string, manifestText []byte) ([]Difference, int, error) {
+	return VerifyContext(context.Background(), folder, manifestText)
+}
+
+func VerifyContext(ctx context.Context, folder string, manifestText []byte) ([]Difference, int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
 	var manifest Manifest
-	decoder := json.NewDecoder(strings.NewReader(string(manifestText)))
+	if len(manifestText) > MaxManifestBytes {
+		return nil, 0, ErrTooBig
+	}
+	decoder := json.NewDecoder(bytes.NewReader(manifestText))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil || manifest.Version != ManifestVersion || len(manifest.Entries) > maxEntries {
+	if err := decoder.Decode(&manifest); err != nil || manifest.Version != ManifestVersion || len(manifest.Entries) == 0 || len(manifest.Entries) > maxEntries || decoder.Decode(new(json.RawMessage)) != io.EOF {
 		return nil, 0, fmt.Errorf("%w: the manifest cannot be read", ErrInput)
 	}
 	root, err := os.OpenRoot(folder)
@@ -478,11 +510,17 @@ func Verify(folder string, manifestText []byte) ([]Difference, int, error) {
 	var differences []Difference
 	checked := 0
 	for _, entry := range manifest.Entries {
+		if err := ctx.Err(); err != nil {
+			return differences, checked, err
+		}
 		if strings.HasPrefix(entry.Path, "snapshot:") {
 			differences = append(differences, Difference{tidy(entry.Path, 200), "a snapshot file is outside the evidence folder and was not checked", true})
 			continue
 		}
-		reason := verifyOne(root, entry)
+		reason := verifyOne(ctx, root, entry)
+		if err := ctx.Err(); err != nil {
+			return differences, checked, err
+		}
 		checked++
 		if reason != "" {
 			differences = append(differences, Difference{Path: tidy(entry.Path, 200), Reason: reason})
@@ -492,7 +530,7 @@ func Verify(folder string, manifestText []byte) ([]Difference, int, error) {
 	return differences, checked, nil
 }
 
-func verifyOne(root *os.Root, entry Entry) string {
+func verifyOne(ctx context.Context, root *os.Root, entry Entry) string {
 	if !fs.ValidPath(entry.Path) {
 		return "the path in the manifest is not valid"
 	}
@@ -509,7 +547,7 @@ func verifyOne(root *os.Root, entry Entry) string {
 	}
 	defer file.Close()
 	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
+	if _, err := io.Copy(hasher, intake.ReaderWithContext(ctx, file)); err != nil {
 		return "cannot be read"
 	}
 	if hex.EncodeToString(hasher.Sum(nil)) != entry.SHA256 {

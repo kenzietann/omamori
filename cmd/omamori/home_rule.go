@@ -55,22 +55,14 @@ func splitExamples(text string) []string {
 
 // prepareRuleDraft is the home screen side of "omamori rule draft": the logs of the target folder, the
 // built-in days without an attack, and the same session, preview and confirmation as the command.
-func (b backend) prepareRuleDraft(setup tui.Setup) (tui.Plan, error) {
+func (b backend) prepareRuleDraft(ctx context.Context, setup tui.Setup) (tui.Plan, error) {
 	if setup.Replay && setup.Options.Recording == "" {
 		return tui.Plan{}, errors.New("give the recording on the form of the rule draft")
 	}
 	now, location, year := b.readTime()
-	machines, known, err := b.homeLists(setup.Options)
+	evidence, err := b.ruleEvidence(ctx, setup, intake.Options{Year: year, Location: location, Format: setup.Options.Format})
 	if err != nil {
 		return tui.Plan{}, err
-	}
-	options := intake.Options{Year: year, Location: location, Format: setup.Options.Format, Assets: machines, Indicators: known}
-	read, err := intake.Read([]string{b.config.Target}, options)
-	if err != nil {
-		return tui.Plan{}, err
-	}
-	if len(read.Events) == 0 {
-		return tui.Plan{}, errors.New("no recognized logs were found in this folder. Choose the log format on the form")
 	}
 	attempts := 3
 	if setup.Options.Attempts != "" {
@@ -91,13 +83,13 @@ func (b backend) prepareRuleDraft(setup tui.Setup) (tui.Plan, error) {
 	if err != nil {
 		return tui.Plan{}, err
 	}
-	clean, err := readBenign(benign, []string{b.config.Target}, options)
+	clean, err := readBenign(ctx, benign, evidence.paths, evidence.options)
 	if err != nil {
 		return tui.Plan{}, err
 	}
-	examples := splitExamples(setup.Rule.Examples)
-	input := ruledraft.Input{Goal: setup.Rule.Goal, Title: setup.Rule.Title, Level: setup.Rule.Level, Events: read.Events, Examples: examples, Benign: clean, Now: now}
-	session, err := ruledraft.NewSession(context.Background(), ruledraft.Config{Provider: b.config, Sources: append([]string{b.config.Target}, benign...), Attempts: attempts}, input, runSetup)
+	examples := evidence.examples
+	input := ruledraft.Input{Goal: setup.Rule.Goal, Title: setup.Rule.Title, Level: setup.Rule.Level, Events: evidence.events, Examples: examples, Benign: clean, Now: now}
+	session, err := ruledraft.NewSession(ctx, ruledraft.Config{Provider: b.config, Sources: append(evidence.paths, benign...), Attempts: attempts, NativeEvidence: setup.Options.NativeRule}, input, runSetup)
 	if err != nil {
 		return tui.Plan{}, err
 	}
@@ -109,8 +101,8 @@ func (b backend) prepareRuleDraft(setup tui.Setup) (tui.Plan, error) {
 	if err != nil {
 		return tui.Plan{}, err
 	}
-	summary := fmt.Sprintf("Draft a rule from %d example events in %d events of %d files. Omamori checks every answer; rule.yml is written only for an accepted rule.",
-		len(examples), len(read.Events), len(read.Files))
+	summary := fmt.Sprintf("Draft a rule from %d example events in %s. Omamori checks every answer; rule.yml is written only for an accepted rule.",
+		len(examples), evidence.scope)
 	if len(clean) > 0 {
 		summary += fmt.Sprintf(" The rule must match none of the %d events of the clean logs.", len(clean))
 	}

@@ -131,8 +131,12 @@ func RunContext(ctx context.Context, paths []string, set rules.Set, rulesFrom st
 		return Outcome{}, err
 	}
 
+	evaluated, err := set.EvaluateContext(ctx, read.Events)
+	if err != nil {
+		return Outcome{}, err
+	}
 	return Outcome{
-		Intake: read, Result: set.Evaluate(read.Events), Rules: len(set.Rules()), RulesFrom: rulesFrom,
+		Intake: read, Result: evaluated, Rules: len(set.Rules()), RulesFrom: rulesFrom,
 		Made: now, Location: options.Location,
 	}, nil
 }
@@ -170,6 +174,9 @@ type writer struct {
 // Only validated addresses and numbers bypass the sanitizer: JSON can put arbitrary text in any field.
 // Keeping real addresses readable matters because the phone detector can mistake them for personal data.
 func (w *writer) value(field, text string) string {
+	if v, ok := event.ObservableValue(field, text); ok {
+		return v
+	}
 	switch event.Canonical(field) {
 	case event.SourceIP, event.DestIP:
 		if address, err := netip.ParseAddr(text); err == nil && address.Zone() == "" {

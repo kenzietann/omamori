@@ -42,7 +42,19 @@ func TestBackendContract(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			config := Config{Driver: backend.name, DSN: backend.dsn}
+			// A new sensor and a hunt can initialize the same empty store concurrently.
+			other := make(chan error, 1)
+			go func() {
+				con, err := Open(ctx, config)
+				if err == nil {
+					err = con.Close()
+				}
+				other <- err
+			}()
 			database, err := Open(ctx, config)
+			if otherErr := <-other; otherErr != nil {
+				t.Fatalf("concurrent open %s: %v", backend.name, otherErr)
+			}
 			if err != nil {
 				t.Fatalf("open %s: %v", backend.name, err)
 			}
@@ -146,6 +158,7 @@ func TestBackendContract(t *testing.T) {
 			if err != nil || caseRecord.ID == "" || caseRecord.Version < 1 {
 				t.Fatalf("create case: %#v %v", caseRecord, err)
 			}
+			t.Run("workflow storage", func(t *testing.T) { workflowStoreContract(t, database, caseRecord.ID, prefix) })
 			if strings.Contains(caseRecord.Notes, "AKIAIOSFODNN7EXAMPLE") || !strings.Contains(caseRecord.Notes, "[SECRET:") {
 				t.Fatal("case notes were not sanitized")
 			}
@@ -340,7 +353,7 @@ func TestSchemaVersionAndForeignKeyEnforcement(t *testing.T) {
 	if _, err := database.sql.ExecContext(ctx, `INSERT INTO omamori_case_alerts(case_id,run_id,alert_id) VALUES('missing','missing','missing')`); err == nil {
 		t.Fatal("foreign key constraints accepted an orphan link")
 	}
-	if _, err := database.sql.ExecContext(ctx, `UPDATE omamori_schema SET version=999`); err != nil {
+	if _, err := database.sql.ExecContext(ctx, `INSERT INTO omamori_schema(version,applied_ns) VALUES(999,0)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.Close(); err != nil {
@@ -352,5 +365,85 @@ func TestSchemaVersionAndForeignKeyEnforcement(t *testing.T) {
 	}
 	if !errors.Is(err, ErrVersion) {
 		t.Fatalf("a newer schema was not refused: %v", err)
+	}
+}
+
+func TestUpgradeV1KeepsEvidenceAndCreatesWorkflowTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade.sqlite")
+	cfg := Config{Driver: "sqlite", DSN: path}
+	ctx := t.Context()
+	db, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := db.CreateCase(ctx, CaseInput{Title: "Pre-upgrade incident"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{"DROP TABLE omamori_watch_seen", "DROP TABLE omamori_watch_cursors", "DROP TABLE omamori_containment", "DROP TABLE omamori_saved_hunts", "DROP TABLE omamori_host_candidates", "DROP TABLE omamori_host_state", "DELETE FROM omamori_schema WHERE version>1"} {
+		if _, err := db.sql.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	db, err = Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if got, err := db.GetCase(ctx, c.ID); err != nil || got.Title != c.Title {
+		t.Fatal(got, err)
+	}
+	if err := db.SaveHunt(ctx, SavedHunt{Name: "After upgrade", Kind: "events"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"omamori_watch_seen", "omamori_watch_cursors", "omamori_containment"} {
+		var n int
+		if err := db.sql.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil || n != 0 {
+			t.Fatal(table, n, err)
+		}
+	}
+}
+
+func workflowStoreContract(t *testing.T, db *DB, caseID, prefix string) {
+	t.Helper()
+	ctx := t.Context()
+	h := SavedHunt{Name: prefix, Kind: "alerts", Query: Query{Field: "sensor", Value: "fixture"}, Window: time.Hour}
+	if err := db.SaveHunt(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetHunt(ctx, prefix)
+	if err != nil || got.Window != time.Hour || got.Query.Value != "fixture" {
+		t.Fatal(got, err)
+	}
+	if err := db.RemoveHunt(ctx, prefix); err != nil {
+		t.Fatal(err)
+	}
+	key := hash(prefix)
+	input := RunInput{Made: time.Now().UTC(), Mode: "sensor-watch", Events: []Event{{ID: hash(prefix + "e"), Time: time.Now().UTC(), Source: "suricata", Ref: "eve:1", Fields: map[string]string{"sensor": "fixture", "file_hash": key}}}}
+	pos, err := db.CommitWatch(ctx, key, WatchCursor{Offset: 10, Line: 1}, input)
+	if err != nil || pos.Events != 1 {
+		t.Fatal(pos, err)
+	}
+	pos, err = db.CommitWatch(ctx, key, pos, input)
+	if err != nil || pos.Duplicates != 1 || pos.Events != 1 {
+		t.Fatal(pos, err)
+	}
+	counts, err := db.EventSourceCounts(ctx, Query{SHA256: strings.ToUpper(key)})
+	if err != nil || counts["suricata"] != 1 {
+		t.Fatal(counts, err)
+	}
+	r, err := db.ReserveReceipt(ctx, caseID, prefix, "sensor1", "Isolate", "contract")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ReserveReceipt(ctx, caseID, prefix, "sensor1", "Unisolate", "contract"); err == nil {
+		t.Fatal("duplicate device lock")
+	}
+	if _, err := db.UpdateReceipt(ctx, r, "Succeeded", "test-action", "contract"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ReserveReceipt(ctx, caseID, prefix, "sensor1", "Unisolate", "contract"); err != nil {
+		t.Fatal(err)
 	}
 }

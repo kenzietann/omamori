@@ -1,12 +1,11 @@
 # Storage, search, cases and timelines
 
 Omamori supports **SQLite, PostgreSQL and MariaDB** through one shared store API.
-SQLite is the local default. PostgreSQL and MariaDB let the same CLI and planned
-local dashboard use a database server without changing detection or analyst code.
+SQLite is the local default. PostgreSQL and MariaDB let the CLI, TUI and local dashboard share a database server.
 Changing the configured backend selects a different store; it does not migrate
 existing records between databases.
 
-Storage is opt-in for a run. `detect --store` and `analyze --store` persist the
+The native host collector commits events and alerts continuously. Storage is opt-in for batch runs. `detect --store` and `analyze --store` persist the
 sanitized run; `--db file` chooses SQLite and also enables persistence. Existing
 commands without these flags keep their report-only behavior. An analyst preview
 never creates or opens the database, even when storage flags are supplied.
@@ -44,6 +43,8 @@ Initialize or verify the configured store:
 omamori store init
 omamori store init --db ./local-data/omamori.db
 ```
+
+The native collector uses local SQLite. Schema v2 introduced hunts, sensor checkpoints and containment receipts. Schema v3 added native host checkpoints and a time index for correlation candidates. Schema v4 introduced the AI review queue, durable model-call reservations, checked findings, notification receipts and acknowledgements. Schema v5 adds a shared daily AI usage ledger and a bounded investigation review queue. Schema v6 adds an opt-in automatic retention policy and diagnostic repeat groups for the local native stream. Older token totals remain available. Per-day accounting begins with the v5 worker. Historical evidence stays intact. The continuous AI worker begins with new events ingested after upgrade. Prior reports and cases remain accessible. A host stream has a stable run ID and appends evidence over time; ordinary saved detection runs remain immutable. Older binaries refuse newer schemas. [Native SIEM](native-siem.md)
 
 Schema changes are versioned. Unknown future versions are refused. Initial
 schema creation is transactional on SQLite/PostgreSQL; MariaDB initialization
