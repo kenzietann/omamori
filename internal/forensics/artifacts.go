@@ -100,10 +100,58 @@ var (
 
 // history reads the history of bash or zsh. A time is in the file only when the shell was set to write it.
 // Without it, the only time is the last change of the file, which is the time of the last command at best.
+//
+// zsh writes a command of several lines with a backslash at the end of each line but the last, so those lines
+// are one command, at the place of its first line. A backslash that was typed to go on in the next line is
+// written as two; the shell drops it with the line break, and so does the command here.
 func (c *collector) history(name string, data []byte, modified time.Time, stats *intake.Stats) {
 	user := owner(name)
+	zsh := strings.Contains(name, ".zsh_history") || strings.Contains(name, ".zsh_sessions/")
 	var stamp time.Time
+	type pending struct {
+		number       int
+		when         time.Time
+		source       string
+		command      strings.Builder
+		continuation int
+	}
+	var open *pending
+	flush := func() {
+		if open == nil {
+			return
+		}
+		c.add(KindHistory, name, open.number, open.when, open.source, map[string]string{event.Action: "history_command", event.User: user, event.Command: open.command.String()})
+		open = nil
+	}
+	// keep adds a line to the open command, or starts one, and adds the command when its last line came.
+	keep := func(number int, when time.Time, source, line string) {
+		goesOn := zsh && strings.HasSuffix(line, `\`)
+		if goesOn {
+			line = strings.TrimSuffix(line, `\`)
+		}
+		if open == nil {
+			open = &pending{number: number, when: when, source: source}
+		}
+		open.command.WriteString(line)
+		if !goesOn || open.continuation >= maxHistoryLines || open.command.Len() >= maxHistoryCommand {
+			flush()
+			return
+		}
+		open.continuation++
+		if strings.HasSuffix(line, `\`) {
+			// A typed continuation: the backslash and the line break are not part of the command.
+			typed := open.command.String()
+			open.command.Reset()
+			open.command.WriteString(strings.TrimSuffix(typed, `\`))
+			return
+		}
+		open.command.WriteString("\n")
+	}
 	lines(data, stats, func(number int, line string) {
+		if open != nil {
+			keep(number, open.when, open.source, line)
+			return
+		}
 		when, source, command := modified, TimeFileChange, line
 		if parts := bashStamp.FindStringSubmatch(line); parts != nil {
 			seconds, _ := strconv.ParseInt(parts[1], 10, 64)
@@ -118,9 +166,16 @@ func (c *collector) history(name string, data []byte, modified time.Time, stats 
 			when, source = stamp, TimeRecorded
 		}
 		stamp = time.Time{}
-		c.add(KindHistory, name, number, when, source, map[string]string{event.Action: "history_command", event.User: user, event.Command: command})
+		keep(number, when, source, command)
 	})
+	flush()
 }
+
+// A command of several lines is cut after these limits, so that one broken entry cannot swallow the file.
+const (
+	maxHistoryLines   = 1000
+	maxHistoryCommand = 64 << 10
+)
 
 func (c *collector) unit(name string, data []byte, modified time.Time, stats *intake.Stats) {
 	unit := name[strings.LastIndex(name, "/")+1:]

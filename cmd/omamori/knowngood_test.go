@@ -13,9 +13,16 @@ import (
 
 func runWithInput(t *testing.T, now time.Time, input string, args ...string) detectRun {
 	t.Helper()
+
+	return runAnswering(t, now, input, false, args...)
+}
+
+// runAnswering runs with answers from a keyboard (keyboard true) or from a pipe.
+func runAnswering(t *testing.T, now time.Time, input string, keyboard bool, args ...string) detectRun {
+	t.Helper()
 	var stdout, stderr bytes.Buffer
 	code := run(args, environment{
-		stdout: &stdout, stderr: &stderr, stdin: strings.NewReader(input), lookupEnv: func(string) string { return "" },
+		stdout: &stdout, stderr: &stderr, stdin: strings.NewReader(input), keyboard: keyboard, lookupEnv: func(string) string { return "" },
 		home: homeAt(t.TempDir()), now: func() time.Time { return now },
 	})
 
@@ -99,6 +106,17 @@ func TestKnownGoodThroughTheCommandLine(t *testing.T) {
 	}
 	if _, err := os.Stat(list); err == nil {
 		t.Fatal("a list was made without an answer")
+	}
+	// Empty lines from a pipe are no; the end of the input stops the questions.
+	piped := runWithInput(t, detectNow, "\n", "known-good", "add", "--list", list, "--note", "reviewed", report, strconv.Itoa(pinned), strconv.Itoa(declined))
+	if !strings.Contains(piped.stdout, "Nothing was added") || !strings.Contains(piped.stdout, "no more alerts are asked") {
+		t.Fatalf("empty lines from a pipe: %s", piped.stdout)
+	}
+	// At a keyboard, Enter is yes; the list is made in a folder of its own and dropped again.
+	typed := filepath.Join(t.TempDir(), "typed.yml")
+	enter := runAnswering(t, detectNow, "\n", true, "known-good", "add", "--list", typed, "--note", "reviewed", report, strconv.Itoa(pinned))
+	if !strings.Contains(enter.stdout, "[Y/n]") || !strings.Contains(enter.stdout, "Added 1 entries") {
+		t.Fatalf("Enter at a keyboard: %s %s", enter.stdout, enter.stderr)
 	}
 	for _, args := range [][]string{
 		{"known-good", "add", "--list", list, report, "1"},                  // no note
@@ -212,5 +230,20 @@ func TestKnownGoodWithDetect(t *testing.T) {
 	os.WriteFile(inside, []byte("version: 1\nentries: []\n"), 0o600)
 	if got := runAt(t, time.Now(), "detect", "--output", filepath.Join(t.TempDir(), "x"), "--known-good", inside, logs); got.code != exitFailed || !strings.Contains(got.stderr, "inside the evidence") {
 		t.Errorf("a list inside the logs: %d %s", got.code, got.stderr)
+	}
+}
+
+func TestEnterIsYesOnlyAtAKeyboard(t *testing.T) {
+	for _, check := range []struct {
+		answer   string
+		keyboard bool
+		want     bool
+	}{
+		{"\n", true, true}, {"  \r\n", true, true}, {"Y\n", true, true}, {"no\n", true, false}, {"n\n", true, false}, {"x\n", true, false},
+		{"\n", false, false}, {"yes\n", false, true}, {"YES\n", false, true}, {"yess\n", false, false},
+	} {
+		if got := agreed(check.answer, check.keyboard); got != check.want {
+			t.Errorf("answer %q at a keyboard %v: %v", check.answer, check.keyboard, got)
+		}
 	}
 }

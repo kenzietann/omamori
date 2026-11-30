@@ -57,8 +57,10 @@ type reportAlert struct {
 	} `json:"match"`
 }
 
-// runKnownGoodAdd adds alerts of a report to a known-good list. Each alert is shown, and only an answer of
-// yes adds it: there is no flag to skip the question, so that a list is always the choice of a person.
+// runKnownGoodAdd adds alerts of a report to a known-good list. Each alert is shown and asked about: there is
+// no flag to skip the question, so that a list is always the choice of a person. At a keyboard, Enter means
+// yes, because the person named these alerts on the command line already. From a pipe or a file only a written
+// yes adds an alert, so that empty lines from a script add nothing. The end of the input stops the questions.
 func runKnownGoodAdd(args []string, env environment) int {
 	flags := flag.NewFlagSet("known-good add", flag.ContinueOnError)
 	var listPath, note string
@@ -119,9 +121,17 @@ func runKnownGoodAdd(args []string, env environment) int {
 			continue
 		}
 		describeAlert(env.stdout, number, alert, anyHost)
-		fmt.Fprint(env.stdout, "Add it to the known-good list? Type yes to add: ")
-		answer, _ := input.ReadString('\n')
-		if answer = strings.ToLower(strings.TrimSpace(answer)); answer != "yes" && answer != "y" {
+		if env.keyboard {
+			fmt.Fprint(env.stdout, "Add it to the known-good list? [Y/n] ")
+		} else {
+			fmt.Fprint(env.stdout, "Add it to the known-good list? Type yes to add: ")
+		}
+		answer, err := input.ReadString('\n')
+		if err != nil && answer == "" {
+			fmt.Fprintf(env.stdout, "\nNo answer for alert %d; it was not added, and no more alerts are asked.\n", number)
+			break
+		}
+		if !agreed(answer, env.keyboard) {
 			fmt.Fprintf(env.stdout, "Alert %d was not added.\n", number)
 			continue
 		}
@@ -196,6 +206,18 @@ func readReportAlerts(folder string) (map[int]reportAlert, error) {
 	}
 
 	return alerts, nil
+}
+
+// agreed reads one answer. Enter is yes only at a keyboard; any other answer than yes is no.
+func agreed(answer string, keyboard bool) bool {
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "yes", "y":
+		return true
+	case "":
+		return keyboard
+	}
+
+	return false
 }
 
 func onList(list *knowngood.List, alert reportAlert) bool {

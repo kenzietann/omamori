@@ -62,7 +62,7 @@ a Mac are links into `/private`, so the real places are read and no link is foll
 | `diagnostic_report` | `Library/Logs/DiagnosticReports`: `*.panic`, `ResetCounter-*.diag`, `*.ips` (and those of each user) | report: `kernel_panic` (with the panic text), `reset` (with `boot_faults` and `reset_kind`), `crash`, `jetsam` |
 | `launchd_plist` | `Library/LaunchDaemons`, `Library/LaunchAgents`, `~/Library/LaunchAgents` (XML and binary plists) | item: label, program and arguments, user, `RunAtLoad`, `KeepAlive` |
 | `cron_file` | `private/etc/crontab`, `private/var/at/tabs/*` | job |
-| `shell_history` | `.zsh_history`, `.bash_history` and `.zsh_sessions/*.history` in `/Users/*` and `/private/var/root` | command |
+| `shell_history` | `.zsh_history`, `.bash_history` and `.zsh_sessions/*.history` in `/Users/*` and `/private/var/root` | command (a zsh command of several lines is one event) |
 | `authorized_keys` | `~/.ssh/authorized_keys` in `/Users/*` and `/private/var/root` | key |
 
 The unified log (`/var/db/diagnostics`) is binary and only `log` reads it, so it is given as a file, like the
@@ -107,7 +107,7 @@ Login items added through System Settings, TCC and the quarantine database are n
 | `cron_script` | `etc/cron.hourly`, `daily`, `weekly`, `monthly` | script (listed and hashed, its lines are not read) |
 | `systemd_unit` | `etc/systemd/system/*.service` and `*.timer`, `~/.config/systemd/user/*.service` | line that starts a program |
 | `authorized_keys` | `~/.ssh/authorized_keys` and `authorized_keys2` of root and of each home folder | key (type, fingerprint, comment, options) |
-| `shell_history` | `.bash_history` and `.zsh_history` of root and of each home folder | command |
+| `shell_history` | `.bash_history` and `.zsh_history` of root and of each home folder | command (a zsh command of several lines is one event) |
 | `process_snapshot` | the file given with `--processes` (`ps aux` or `ps -ef`) | process |
 | `socket_snapshot` | the file given with `--sockets` (`ss -tulpn` or `netstat -tulpn`) | listening socket |
 | `file_scan` | the files of `tmp`, `var/tmp`, `dev/shm`, home folders, `etc`, `opt`, `srv`, `var/www` and a few more, looked at with the file rules ([file-rules.md](file-rules.md)) | hit of a file rule, or file with a hash of the indicator list |

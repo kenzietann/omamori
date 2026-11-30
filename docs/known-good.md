@@ -13,7 +13,7 @@ The known-good list is where you say "I looked at this one, it is mine". An aler
 # 1. A run as usual. Note the numbers of the alerts you reviewed in report.md.
 sudo omamori forensics --output "/Library/Application Support/omamori" /
 
-# 2. Add them. Each alert is shown, and only "yes" adds it.
+# 2. Add them. Each alert is shown and asked about; Enter adds it, n leaves it out.
 sudo omamori known-good add --list "/Library/Application Support/omamori/known-good.yml" \
   --note "my own installers and the hermes agent" \
   "/Library/Application Support/omamori/forensics-<time>" 1 2 3
@@ -85,7 +85,9 @@ entries:
   event can be pinned, so it cannot be put on the list.
 - **`--store` and `--analyze` with a list**, in this version. The store and the AI review would treat the
   known-good alerts as alerts; until they know the difference, the two are refused.
-- **Adding without an answer.** There is no flag to skip the question. A person says yes to each alert.
+- **Adding without an answer.** There is no flag to skip the question. At a keyboard, Enter is yes, since you
+  named the alerts on the command line already; answer `n` to leave one out. Answers from a pipe or a file
+  must be a written `yes`: empty lines add nothing, and the end of the input stops the questions.
 
 ## What it does not protect against
 
@@ -97,7 +99,7 @@ Read this before you rely on it.
 - **What you allowed can go bad later**, for example a vendor whose installer is hacked next month. The list
   says what you trusted when you looked, not that it is still safe. That is why entries expire.
 - **If an attacker was there before you looked**, and you say yes to their agent, the list trusts it. You are
-  the last check. Read each alert before you type yes.
+  the last check. Read each alert before you press Enter.
 - **alerts.json is what `add` reads.** Someone who can change a report folder can change what `add` shows
   you. Keep report folders where only you can write (a run as root makes them so).
 - An entry pins programs by hash, so every update of the program brings its alert back once. That is on

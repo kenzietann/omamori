@@ -23,6 +23,7 @@ func main() {
 		settingsPath: appconfig.Path,
 		stdout:       os.Stdout,
 		stdin:        os.Stdin,
+		keyboard:     isTerminal(os.Stdin),
 		stderr:       os.Stderr,
 		lookupEnv:    os.Getenv,
 		home:         os.UserHomeDir,
@@ -34,4 +35,11 @@ func main() {
 			return err
 		},
 	}))
+}
+
+// isTerminal tells a keyboard from a pipe or a file, without a package for terminals.
+func isTerminal(file *os.File) bool {
+	info, err := file.Stat()
+
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

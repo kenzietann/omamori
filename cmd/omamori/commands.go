@@ -180,8 +180,9 @@ is saved in your Keychain, and you can remove it in Settings.
 type environment struct {
 	stdout, stderr io.Writer
 	// stdin gives the answers of the person, for the questions of known-good add. Without it, every answer
-	// is no.
+	// is no. keyboard says that stdin is a terminal: only then does an empty answer mean yes.
 	stdin      io.Reader
+	keyboard   bool
 	lookupEnv  func(string) string
 	home       func() (string, error)
 	openScreen func(tui.Model) error

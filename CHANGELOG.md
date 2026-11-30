@@ -4,7 +4,10 @@ All notable changes to Omamori. The format follows [Keep a Changelog](https://ke
 versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version can change commands,
 flags and file formats.
 
-## [Unreleased]
+## [0.4.0] - 2026-11-30
+
+`omamori watch` checks logs again and again and sends each new alert once. The web rules read decoded
+requests, and a zsh command of several lines is read as one command.
 
 ### Added
 
@@ -35,6 +38,20 @@ flags and file formats.
 - `watch` without `--webhook` or `--smtp-*` said that alerts are printed, but printed only how many there were.
   It now prints each alert.
 - `watch` warned that a freshly started app logs no requests before the app had had any request.
+- **A zsh command of several lines is one command.** zsh writes each line break of a command as a backslash
+  at the end of the line, and Omamori read each line as a command of its own. A download that was piped to a
+  shell on the next line (`curl … \` then `| sh`) gave no alert, and the lines of a here document gave
+  alerts as if they were commands. The lines are now joined into one event, at the line and time where the
+  command starts; a typed `\` with its line break is dropped as the shell drops it. bash histories are not
+  changed. One entry holds at most 1,000 lines.
+- The version links at the end of this changelog stopped at 0.2.0.
+
+### Changed
+
+- `known-good add` at a keyboard asks `[Y/n]`, and Enter adds the alert. Answers from a pipe or a file still
+  need a written `yes`, so empty lines from a script add nothing; the end of the input stops the questions.
+- A known-good entry for one line of a zsh command of several lines no longer matches anything, because
+  that line is now part of its command. It can stay on the list and expires as usual.
 
 ## [0.3.1] - 2026-11-16
 
@@ -173,6 +190,9 @@ nobody outside the project has used it yet. Read the limits before you rely on a
 - Live AI quality was measured on a small sample (14 of 15 runs of the fixed tests, one model).
 - Binaries for macOS and Linux only. They are not signed.
 
-[Unreleased]: https://github.com/kenzietann/omamori/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kenzietann/omamori/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/kenzietann/omamori/compare/v0.3.1...v0.4.0
+[0.3.1]: https://github.com/kenzietann/omamori/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/kenzietann/omamori/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/kenzietann/omamori/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kenzietann/omamori/releases/tag/v0.1.0
