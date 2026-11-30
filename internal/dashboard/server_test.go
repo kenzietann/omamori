@@ -63,7 +63,9 @@ func readJob(t *testing.T, s *Server, id string) JobView {
 }
 func waitJob(t *testing.T, s *Server, id string) JobView {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	// A forensic job takes about 5 seconds under -race on a fast machine, and more than 10 on a CI runner
+	// that runs the other packages at the same time. The tests check what a job makes, not its speed.
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		j := readJob(t, s, id)
 		if j.State != "preparing" && j.State != "running" {
