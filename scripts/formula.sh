@@ -35,7 +35,7 @@ class Omamori < Formula
   desc "Blue-team toolkit: log detection, forensic triage and AI analysis that code checks"
   homepage "https://github.com/kenzietann/omamori"
   version "$version"
-  license "MIT"
+  license :cannot_represent
 
   on_macos do
     on_arm do

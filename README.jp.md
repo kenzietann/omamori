@@ -102,4 +102,4 @@ Bubble Tea を使う予定です(まだ決まっていません)。
 
 ## ライセンス
 
-MIT。[LICENSE](LICENSE) を見てください。
+MITNC-1.0。[LICENSE](LICENSE) を見てください。

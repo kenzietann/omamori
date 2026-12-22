@@ -711,4 +711,4 @@ written with an AI coding tool; I review, run and commit them. The product's own
 browser tests (`npm test --prefix tests`). Terminal screen with Bubble Tea. Commit messages follow
 Conventional Commits.
 
-**License.** MIT. See [LICENSE](LICENSE).
+**License.** MITNC-1.0. See [LICENSE](LICENSE).
