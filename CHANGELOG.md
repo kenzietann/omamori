@@ -6,20 +6,21 @@ flags and file formats.
 
 ## [Unreleased]
 
-- Add **Storage & retention** to Host SIEM. Preview and enable automatic cleanup under the existing 4 GiB cap, group two recurring macOS diagnostics and track searchable events and space reclaimed. Automatic cleanup preserves alerts and their linked evidence.
+Omamori does one thing now: it blocks autonomous AI penetration testing agents that attack a web application.
 
-- Group repeated native telemetry locally, audit quiet streams periodically and share a daily input/output token allowance across automatic native, sensor and explicitly queued investigation reviews. The AI monitor shows actual usage and conservative reservations when a provider omits its counters.
+### Added
 
-- Make continuous AI monitoring standard for the native host service. Review bounded telemetry windows on loopback Ollama, validate model citations before raising hypotheses, and receive case-linkable findings in the live inbox, desktop or explicitly configured notification webhook. Cloud monitoring requires a standing provider-specific grant.
+- `omamori guard` follows an access log, scores every client and blocks attackers for a while, with Cloudflare or nginx. It
+  starts in practice mode, which blocks nobody.
+- `omamori check` looks through an old log, `omamori demo` shows the whole thing on made-up traffic, `omamori trap` makes a
+  trap page, `omamori status` and `omamori unblock` manage the blocks.
+- An optional AI judge for unclear clients, with a limit for each day. It cannot block anybody by itself.
 
-- Install Omamori as a native host SIEM. Linux systemd and macOS launchd supervise collection. Login or boot scope, durable collection checkpoints and continuous host-rule evaluation work independently of the TUI.
-- Open the terminal without an evidence folder. Host SIEM leads four sorted workspaces, with merged detection/AI review, forensic and hunt workflows and global action search.
-- Review stored native alerts with AI, draft detection rules using local evidence and explicitly activate validated rules for future observations. Profile digests, collection gaps, service health and evidence retention are visible to the operator.
+### Removed
 
-- Follow Suricata or Wazuh JSONL in the TUI, save hunt hypotheses and rerun them over current evidence.
-- Track package remediation ownership and deadlines, verify later Trivy inventories and review missing coverage.
-- Isolate or release an onboarded Microsoft Defender device from an incident case and track its receipt.
-- Import STIX 2.1 indicators, MISP events and CAPE/Cuckoo behavior reports. Investigate shared SHA-256 values across evidence.
+- Everything else: the host SIEM, terminal home screen, dashboard, exposure check, AI analyst, forensics, file rules,
+  packet captures, rule writing, database, cases, attack lab, replay, and `watch`, `detect` and `scenario`. They are in
+  v0.4.0 and in the git history.
 
 ## [0.4.0] - 2026-11-30
 

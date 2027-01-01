@@ -18,14 +18,11 @@ Without the secret the release still works; the workflow says it skipped the tap
 3. Tag and push: `git tag -a vX.Y.Z -m "Omamori vX.Y.Z" && git push origin vX.Y.Z`.
 
 The tag calls the same CI gate used for pull requests. It builds four archives with
-[`scripts/release.sh`](../scripts/release.sh), then installs the shared artifacts on the Linux and
-macOS test runners and exercises native collection. Both runners also check Go races, known reachable
-Go vulnerabilities, the dashboard and installer behavior. The publish job rechecks the checksums and uploads those exact archives
-after both runners pass. The Homebrew formula uses the same `checksums.txt`.
+[`scripts/release.sh`](../scripts/release.sh), then installs them on the Linux and macOS test runners and runs the demo.
+Both runners also check Go races, known Go vulnerabilities and the installer. The publish job checks the checksums again
+and uploads those exact archives after both runners pass. The Homebrew formula uses the same `checksums.txt`.
 
-Before advertising a release, verify that the public download and the Homebrew formula both
-resolve to that version. The native collector is a per-host SIEM. The [capability guide](toolkit.md)
-describes which workflows use integrations and where coverage ends.
+Before advertising a release, verify that the public download and the Homebrew formula both resolve to that version.
 
 ## If the tap step fails
 

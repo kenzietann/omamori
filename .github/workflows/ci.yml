@@ -55,8 +55,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      OMAMORI_TEST_LOCAL_AI: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -70,11 +68,6 @@ jobs:
         run: go test -race ./...
       - name: Go vulnerability scan
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Dashboard tests
-        run: npm ci --prefix tests && npm test --prefix tests
       - name: Installer contract
         run: |
           sh -n install.sh
@@ -86,22 +79,10 @@ jobs:
       - name: Install the verified archive
         env:
           OMAMORI_VERSION: ${{ needs.archives.outputs.tag }}
-          OMAMORI_SIEM_SCOPE: skip
           OMAMORI_INSTALL_DIR: ${{ runner.temp }}/omamori-bin
         run: |
           (cd dist && shasum -a 256 -c checksums.txt)
           OMAMORI_BASE_URL="file://$PWD/dist" ./install.sh
           test "$("$OMAMORI_INSTALL_DIR/omamori" version)" = "omamori ${OMAMORI_VERSION#v}"
-      - name: Native Linux journal ingestion from the archive
-        if: runner.os == 'Linux'
-        run: scripts/test-native-journal.sh "$RUNNER_TEMP/omamori-bin/omamori" --system-service
-      - name: Native macOS collection from the archive
-        if: runner.os == 'macOS'
-        env:
-          OMAMORI_DB_DRIVER: sqlite
-          OMAMORI_DB_DSN: ${{ runner.temp }}/native-smoke.sqlite
-        run: |
-          binary="$RUNNER_TEMP/omamori-bin/omamori"
-          "$binary" siem discover
-          "$binary" siem collect --once
-          "$binary" siem events | grep -F '# Native host events'
+      - name: The installed binary catches the attackers of the demo
+        run: '"$RUNNER_TEMP/omamori-bin/omamori" demo | grep -F "Would be blocked: 4"'
